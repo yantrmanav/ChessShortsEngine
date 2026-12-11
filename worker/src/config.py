@@ -52,7 +52,7 @@ class AppConfig:
     lichess_username: str = "saivamshi_02"
     chesscom_username: str = "sai2935"
     poll_interval_seconds: int = 60
-    max_uploads_per_day: int = 3
+    max_uploads_per_day: int = 24
     min_eval_swing_to_render: int = 150
     youtube_privacy: str = "private"
     enable_youtube_upload: bool = True
@@ -61,8 +61,8 @@ class AppConfig:
     enable_voiceover: bool = True
     enable_gm_fallback: bool = True
     auto_delete_from_b2_after_publish: bool = False
-    render_batch_size: int = 5
-    channel_handle: str = "@BlunderVault"
+    render_batch_size: int = 15
+    channel_handle: str = "@moon.struckboy"
     min_video_seconds: float = 18.0
     max_video_seconds: float = 40.0
 
@@ -147,8 +147,8 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         enable_voiceover=bool(raw.get("enable_voiceover", True)),
         enable_gm_fallback=bool(raw.get("enable_gm_fallback", True)),
         auto_delete_from_b2_after_publish=bool(raw.get("auto_delete_from_b2_after_publish", False)),
-        render_batch_size=int(raw.get("render_batch_size", 5)),
-        channel_handle=str(raw.get("channel_handle", "@BlunderVault")),
+        render_batch_size=int(raw.get("render_batch_size", 15)),
+        channel_handle=str(raw.get("channel_handle", "@moon.struckboy")),
         min_video_seconds=float(raw.get("min_video_seconds", 18.0)),
         max_video_seconds=float(raw.get("max_video_seconds", 40.0)),
         engine=_merge_dataclass(EngineConfig, raw.get("engine")),

@@ -206,7 +206,7 @@ class VideoRenderer:
         video_cfg: VideoConfig,
         assets_dir: Path,
         theme: ThemePalette,
-        channel_handle: str = "@ChessShortsEngine",
+        channel_handle: str = "@moon.struckboy",
     ) -> None:
         self.cfg = video_cfg
         self.theme = theme

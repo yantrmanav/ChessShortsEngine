@@ -56,38 +56,44 @@ def ensure_todays_schedule(db: SupabaseSync, auto_cfg: dict[str, Any]) -> list[d
         .order("slot_index")
         .execute()
     ).data or []
-    if existing:
-        return existing
-
-    min_up = max(1, int(auto_cfg.get("min_daily_uploads") or 3))
-    max_up = max(min_up, int(auto_cfg.get("max_daily_uploads") or 5))
-    start_hhmm = str(auto_cfg.get("active_window_start") or "08:00")
-    end_hhmm = str(auto_cfg.get("active_window_end") or "22:30")
+    min_up = max(1, int(auto_cfg.get("min_daily_uploads") or 24))
+    max_up = max(min_up, int(auto_cfg.get("max_daily_uploads") or 24))
+    start_hhmm = str(auto_cfg.get("active_window_start") or "00:00")
+    end_hhmm = str(auto_cfg.get("active_window_end") or "23:55")
 
     sh, sm = (int(x) for x in start_hhmm.split(":"))
     eh, em = (int(x) for x in end_hhmm.split(":"))
     start_min = sh * 60 + sm
-    end_min = max(start_min + 120, eh * 60 + em)
+    end_min = max(start_min + 60, eh * 60 + em)
 
     rng = random.Random(int(now_local.strftime("%Y%m%d")))
     target_n = rng.randint(min_up, max_up)
 
-    # Pick N slots spaced at least 120 minutes apart
+    if len(existing) >= target_n:
+        return existing
+
+    # Evenly space target_n buckets across [start_min, end_min] with subtle jitter (never spams!)
+    window_span = max(target_n * 15, end_min - start_min)
+    bucket_size = window_span / target_n
+    jitter_max = max(0, int(bucket_size * 0.2))
     chosen_mins: list[int] = []
-    for _ in range(500):
-        if len(chosen_mins) >= target_n:
-            break
-        cand = rng.randint(start_min, end_min)
-        if all(abs(cand - c) >= 120 for c in chosen_mins):
-            chosen_mins.append(cand)
+    for i in range(target_n):
+        center = start_min + int((i + 0.5) * bucket_size)
+        jitter = rng.randint(-jitter_max, jitter_max) if jitter_max > 0 else 0
+        slot_m = max(start_min, min(end_min, center + jitter))
+        chosen_mins.append(slot_m)
     chosen_mins.sort()
 
     ready_videos = db.get_ready_videos(limit=60)
     genre_weights = db.get_genre_weights()
-    used_ids: set[str] = set()
+    used_ids: set[str] = {s["video_id"] for s in existing if s.get("video_id")}
+    existing_indices = {int(s["slot_index"]) for s in existing}
     rows_to_insert: list[dict[str, Any]] = []
 
     for idx, mins in enumerate(chosen_mins):
+        slot_index = idx + 1
+        if slot_index in existing_indices:
+            continue
         slot_local = now_local.replace(hour=mins // 60, minute=mins % 60, second=0, microsecond=0)
         slot_utc = slot_local.astimezone(timezone.utc)
         chosen_vid = _pick_weighted_video(ready_videos, genre_weights, used_ids, rng)
@@ -96,7 +102,7 @@ def ensure_todays_schedule(db: SupabaseSync, auto_cfg: dict[str, Any]) -> list[d
         rows_to_insert.append(
             {
                 "schedule_date": today_str,
-                "slot_index": idx + 1,
+                "slot_index": slot_index,
                 "scheduled_for": slot_utc.isoformat(),
                 "video_id": chosen_vid["id"] if chosen_vid else None,
                 "status": "scheduled",
@@ -107,7 +113,7 @@ def ensure_todays_schedule(db: SupabaseSync, auto_cfg: dict[str, Any]) -> list[d
         db.client.table("daily_schedule").upsert(
             rows_to_insert, on_conflict="schedule_date,slot_index"
         ).execute()
-    return rows_to_insert
+    return existing + rows_to_insert
 
 
 def process_due_schedules(

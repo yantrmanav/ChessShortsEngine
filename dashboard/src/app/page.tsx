@@ -53,14 +53,14 @@ type Tab = "overview" | "library" | "lab" | "controls";
 const DEFAULT_AUTOMATION: AutomationSettings = {
   id: 1,
   master_autopilot_enabled: true,
-  min_daily_uploads: 3,
-  max_daily_uploads: 5,
-  active_window_start: "08:00",
-  active_window_end: "22:30",
+  min_daily_uploads: 24,
+  max_daily_uploads: 24,
+  active_window_start: "00:00",
+  active_window_end: "23:55",
   timezone: "Asia/Kolkata",
   youtube_auto_publish: true,
   instagram_auto_publish: true,
-  render_batch_size: 5,
+  render_batch_size: 15,
   last_worker_heartbeat: null,
   last_worker_status: "idle",
 };
@@ -372,7 +372,16 @@ export default function DashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(automation),
       });
-      showToast(triggerBacklog ? "4,000+ Archive Backfill queued!" : "Settings saved.");
+      if (triggerBacklog) {
+        const trigRes = await fetch("/api/worker/trigger", { method: "POST" });
+        if (trigRes.ok) {
+          showToast("4,000+ Archive Backfill queued & GitHub Actions worker started!");
+        } else {
+          showToast("Backfill queued in Supabase (will run on next 7-min tick).");
+        }
+      } else {
+        showToast("Settings saved.");
+      }
     } finally {
       setSavingSettings(false);
     }
@@ -457,7 +466,7 @@ export default function DashboardPage() {
                   ChessShortsEngine Studio
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded-full bg-white/5 px-2.5 py-0.5 text-[11px] font-medium text-slate-300 ring-1 ring-white/10">
-                  <Sparkles className="h-3 w-3 text-amber-400" /> @BlunderVault
+                  <Sparkles className="h-3 w-3 text-amber-400" /> @moon.struckboy
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/20">
                   {dbConnected ? "Live Sync" : "Demo"}
