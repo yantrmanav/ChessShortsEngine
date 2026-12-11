@@ -15,7 +15,7 @@ from src.metadata_gen import ViralMetadata
 
 YOUTUBE_SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
-    "https://www.googleapis.com/auth/youtube.force-ssl",
+    "https://www.googleapis.com/auth/youtube.readonly",
 ]
 
 
@@ -103,6 +103,25 @@ def upload_to_youtube(
     return video_id
 
 
+def _resolve_ig_user_id(ig_user_id: str, access_token: str) -> str:
+    """If ig_user_id is a Facebook Page ID, resolve its linked instagram_business_account.id."""
+    if ig_user_id.startswith("1784"):
+        return ig_user_id
+    try:
+        r = requests.get(
+            f"https://graph.facebook.com/v21.0/{ig_user_id}",
+            params={"fields": "instagram_business_account{id}", "access_token": access_token},
+            timeout=10,
+        )
+        if r.ok:
+            ig_acct = (r.json().get("instagram_business_account") or {}).get("id")
+            if ig_acct:
+                return str(ig_acct)
+    except Exception:
+        pass
+    return ig_user_id
+
+
 def upload_to_instagram(
     mp4_path: Path,
     meta: ViralMetadata,
@@ -114,9 +133,11 @@ def upload_to_instagram(
         return None
 
     base_graph = "https://graph.facebook.com/v21.0"
+    ig_id = _resolve_ig_user_id(cfg.ig_user_id, cfg.ig_access_token)
+    container_id: str | None = None
     if presigned_url:
         init_resp = requests.post(
-            f"{base_graph}/{cfg.ig_user_id}/media",
+            f"{base_graph}/{ig_id}/media",
             params={
                 "media_type": "REELS",
                 "video_url": presigned_url,
@@ -125,11 +146,14 @@ def upload_to_instagram(
             },
             timeout=30,
         )
-        init_resp.raise_for_status()
-        container_id = init_resp.json()["id"]
-    else:
+        if init_resp.ok:
+            container_id = init_resp.json().get("id")
+        else:
+            print(f"[uploader] IG video_url init failed ({init_resp.status_code}: {init_resp.text}); trying resumable binary upload...")
+
+    if not container_id:
         init_resp = requests.post(
-            f"{base_graph}/{cfg.ig_user_id}/media",
+            f"{base_graph}/{ig_id}/media",
             params={
                 "media_type": "REELS",
                 "upload_type": "resumable",
@@ -138,7 +162,8 @@ def upload_to_instagram(
             },
             timeout=30,
         )
-        init_resp.raise_for_status()
+        if not init_resp.ok:
+            raise RuntimeError(f"IG resumable init failed ({init_resp.status_code}): {init_resp.text}")
         init_data = init_resp.json()
         container_id = init_data["id"]
         upload_uri = init_data.get(
@@ -157,14 +182,32 @@ def upload_to_instagram(
                 data=f,
                 timeout=120,
             )
-        up_resp.raise_for_status()
+        if not up_resp.ok:
+            raise RuntimeError(f"IG binary rupload failed ({up_resp.status_code}): {up_resp.text}")
 
     if not cfg.enable_instagram_publish:
         # Leave as uploaded Reel draft container without publishing publicly
         return container_id
 
+    import time
+
+    # Wait for Meta to finish downloading/processing the Reel container
+    for _ in range(18):
+        st_resp = requests.get(
+            f"{base_graph}/{container_id}",
+            params={"fields": "status_code", "access_token": cfg.ig_access_token},
+            timeout=15,
+        )
+        if st_resp.status_code == 200:
+            code = st_resp.json().get("status_code")
+            if code == "FINISHED":
+                break
+            if code == "ERROR":
+                raise RuntimeError(f"Instagram container processing error: {st_resp.text}")
+        time.sleep(4)
+
     pub_resp = requests.post(
-        f"{base_graph}/{cfg.ig_user_id}/media_publish",
+        f"{base_graph}/{ig_id}/media_publish",
         params={"creation_id": container_id, "access_token": cfg.ig_access_token},
         timeout=30,
     )

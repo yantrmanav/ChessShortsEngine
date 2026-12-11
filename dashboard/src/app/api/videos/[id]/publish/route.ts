@@ -19,8 +19,23 @@ export async function POST(
 
   let igContainerId: string | null = video.instagram_media_id || null;
   let igError: string | null = null;
-  const igUserId = (process.env.IG_USER_ID || "").trim();
+  let igUserId = (process.env.IG_USER_ID || "").trim();
   const igToken = (process.env.IG_ACCESS_TOKEN || "").trim();
+  if (igUserId && igToken && !igUserId.startsWith("1784")) {
+    try {
+      const r = await fetch(
+        `https://graph.facebook.com/v21.0/${igUserId}?fields=instagram_business_account{id}&access_token=${encodeURIComponent(igToken)}`
+      );
+      if (r.ok) {
+        const j = await r.json();
+        if (j?.instagram_business_account?.id) {
+          igUserId = String(j.instagram_business_account.id);
+        }
+      }
+    } catch {
+      // keep existing igUserId
+    }
+  }
 
   let playableUrl: string | null = video.video_url || null;
   if (!playableUrl && video.b2_key) {

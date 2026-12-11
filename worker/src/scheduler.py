@@ -206,22 +206,22 @@ def process_due_schedules(
         up = upload_video(mp4_path, meta, cfg, presigned_url=presigned)
         now_iso = now_utc.isoformat()
 
-        db.upsert_video(
+        db.client.table("videos").update(
             {
-                "game_id": game_id,
                 "youtube_video_id": up.youtube_video_id or video_row.get("youtube_video_id"),
                 "instagram_media_id": up.instagram_media_id or video_row.get("instagram_media_id"),
                 "status": "published" if (up.youtube_video_id or up.instagram_media_id) else video_row.get("status"),
                 "published_at": now_iso,
+                "updated_at": now_iso,
             }
-        )
+        ).eq("game_id", game_id).execute()
         db.client.table("daily_schedule").update(
             {"status": "published", "video_id": video_row["id"], "published_at": now_iso}
         ).eq("id", slot["id"]).execute()
 
         if cfg.auto_delete_from_b2_after_publish and video_row.get("b2_key"):
             if db.delete_b2_object(video_row["b2_key"]):
-                db.upsert_video({"game_id": game_id, "b2_key": None, "b2_size_bytes": 0})
+                db.client.table("videos").update({"b2_key": None, "b2_size_bytes": 0}).eq("game_id", game_id).execute()
 
         state.increment_uploads_today()
         published_count += 1
