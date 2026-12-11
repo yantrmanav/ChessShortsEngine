@@ -20,7 +20,7 @@ def _get_b2_config() -> tuple[str, str, str, str, str]:
             region = m.group(1)
     region = region or "ca-east-006"
     key_id = os.getenv("B2_KEY_ID", "").strip()
-    app_key = os.getenv("B2_APPLICATION_KEY", "").strip()
+    app_key = (os.getenv("B2_APPLICATION_KEY", "") or os.getenv("B2_BUCKET_KEY", "")).strip()
     bucket = os.getenv("B2_BUCKET_NAME", "").strip()
     return endpoint, region, key_id, app_key, bucket
 

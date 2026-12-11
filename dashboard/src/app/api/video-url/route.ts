@@ -7,7 +7,7 @@ function makeB2Client(): { client: S3Client; bucket: string } | null {
   const endpoint = (process.env.B2_ENDPOINT_URL || "").trim();
   const region = (process.env.B2_REGION || "ca-east-006").trim();
   const keyId = (process.env.B2_KEY_ID || "").trim();
-  const appKey = (process.env.B2_APPLICATION_KEY || "").trim();
+  const appKey = (process.env.B2_APPLICATION_KEY || process.env.B2_BUCKET_KEY || "").trim();
   const bucket = (process.env.B2_BUCKET_NAME || "").trim();
   if (!endpoint || !keyId || !appKey || !bucket) return null;
 
