@@ -65,6 +65,24 @@ def run_analytics_sync(cfg: AppConfig, db: SupabaseSync) -> None:
 
     now = datetime.now(timezone.utc)
     for row in videos:
+        # Fast sync for videos published in the last 7 days; older videos every 6 hours
+        pub_raw = row.get("published_at")
+        last_sync_raw = row.get("last_metrics_sync")
+        is_recent = True
+        if pub_raw:
+            try:
+                pub_dt = datetime.fromisoformat(str(pub_raw).replace("Z", "+00:00"))
+                is_recent = (now - pub_dt).total_seconds() <= 7 * 86400
+            except Exception:
+                pass
+        if not is_recent and last_sync_raw:
+            try:
+                sync_dt = datetime.fromisoformat(str(last_sync_raw).replace("Z", "+00:00"))
+                if (now - sync_dt).total_seconds() < 6 * 3600:
+                    continue
+            except Exception:
+                pass
+
         yt_id = row.get("youtube_video_id")
         ig_id = row.get("instagram_media_id")
         total_views = 0
@@ -91,13 +109,16 @@ def run_analytics_sync(cfg: AppConfig, db: SupabaseSync) -> None:
             except Exception as exc:
                 print(f"[analytics] IG stats error for {ig_id}: {exc}")
 
+        eng_rate = round((total_likes + total_comments + total_shares) / max(total_views, 1), 4)
         db.update_metrics(
             row["game_id"],
+            row.get("id"),
             {
                 "views": total_views,
                 "likes": total_likes,
                 "shares": total_shares,
                 "comments": total_comments,
+                "engagement_rate": eng_rate,
             },
         )
 

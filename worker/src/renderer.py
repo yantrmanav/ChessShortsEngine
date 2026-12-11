@@ -577,6 +577,19 @@ class VideoRenderer:
         curr_eval = analysis.moves[0].eval_before_cp if analysis.moves else 0
         last_chaos = False
         shake_pattern = [(-6, 4), (6, -4), (-4, 2)]
+        elapsed_frames = 0
+        intro_badge_frames = int(1.5 * fps)
+        eco_prefix = f"{analysis.game.eco_code} • " if analysis.game.eco_code else ""
+        genre_label = analysis.video_genre.replace("_", " ").title()
+        intro_badge_text = f"{eco_prefix}{analysis.game.opening_name} | {genre_label}"[:56]
+
+        def _draw_intro_hook_badge(pil_f: Image.Image) -> None:
+            fdraw = ImageDraw.Draw(pil_f, "RGBA")
+            bw, bh = 860, 54
+            bx = (self.cfg.width - bw) // 2
+            by = self.board_y + 18
+            fdraw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=27, fill=(15, 23, 42, 220), outline=(56, 189, 248, 220), width=2)
+            fdraw.text((self.cfg.width // 2, by + bh // 2), intro_badge_text, fill=(248, 250, 252, 255), font=self.font_pill, anchor="mm")
 
         try:
             for m in analysis.moves:
@@ -641,7 +654,9 @@ class VideoRenderer:
                         anim_move=m, anim_progress=t, tactical_arrow=arrow, badge_info=badge,
                         zoom=zoom, zoom_center_sq=zoom_sq,
                     )
-                    compose_and_write(b_img, interp_eval, m.chaos_active, board_after, m.move_number, dx=shake_dx, dy=shake_dy)
+                    ov = _draw_intro_hook_badge if elapsed_frames < intro_badge_frames else None
+                    compose_and_write(b_img, interp_eval, m.chaos_active, board_after, m.move_number, dx=shake_dx, dy=shake_dy, overlay_fn=ov)
+                    elapsed_frames += 1
 
                 prev_highlight = (m.from_square, m.to_square)
                 board_before = board_after

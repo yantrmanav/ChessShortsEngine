@@ -13,6 +13,8 @@ enable_instagram_upload: true
 enable_instagram_publish: false
 enable_voiceover: true
 enable_gm_fallback: true
+auto_delete_from_b2_after_publish: false
+render_batch_size: 5
 channel_handle: "@BlunderVault"
 
 engine:

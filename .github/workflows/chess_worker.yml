@@ -2,9 +2,13 @@ name: ChessShortsEngine 24/7 Worker
 
 on:
   schedule:
-    # Runs every 15 minutes 24/7 on GitHub's free Ubuntu runners
-    - cron: "*/15 * * * *"
+    # Runs every 7 minutes 24/7 on GitHub's free Ubuntu runners
+    - cron: "*/7 * * * *"
   workflow_dispatch:
+
+concurrency:
+  group: chess-shorts-worker
+  cancel-in-progress: false
 
 jobs:
   run-chess-worker:
@@ -54,5 +58,10 @@ jobs:
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          B2_ENDPOINT_URL: ${{ secrets.B2_ENDPOINT_URL }}
+          B2_REGION: ${{ secrets.B2_REGION }}
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
         run: |
           python -m src.main --mode live --once --no-notify

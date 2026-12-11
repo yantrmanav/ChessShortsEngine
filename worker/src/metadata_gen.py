@@ -112,6 +112,55 @@ def _deterministic_fallback(summary: dict[str, Any]) -> ViralMetadata:
             "Up +6, then my brain left!",
         ])
         mood = "Dramatic Violin"
+    elif genre == "MAGNUS_ENDGAME_SQUEEZE":
+        hook = random.choice([
+            "Magnus-style endgame squeeze!",
+            "Converting a +0.6 edge like a GM!",
+            "Pure endgame technique clinic!",
+        ])
+        mood = "Tense Cinematic"
+    elif genre == "MAGNUS_SIDELINE_AMBUSH":
+        hook = random.choice([
+            f"{opening} sideline ambush!",
+            "Taking them out of theory on move 2!",
+            "Offbeat opening, total domination!",
+        ])
+        mood = "Dark Lo-Fi"
+    elif genre == "OPENING_TRAP_PUNISH":
+        hook = random.choice([
+            f"{opening} trap punished!",
+            "Never fall for this opening trap!",
+            f"Refuted in {total_moves} moves!",
+        ])
+        mood = "High-Tempo Phonk"
+    elif genre == "QUIET_MOVE_BOMB":
+        hook = random.choice([
+            "The quiet move that broke everything!",
+            "No capture, no check, +3.0 swing!",
+            "Silence before the checkmate storm!",
+        ])
+        mood = "Tense Cinematic"
+    elif genre == "SACRIFICE_CASCADE":
+        hook = random.choice([
+            "Brilliant sacrifice cascade!",
+            "Sacked the piece for pure mate!",
+            "Calculated sacrifice from move 12!",
+        ])
+        mood = "High-Tempo Phonk"
+    elif genre == "TIME_SCRAMBLE_CLUTCH":
+        hook = random.choice([
+            "Under 15 seconds & STILL won!",
+            "Pure bullet time-scramble clutch!",
+            "Zero clock, 100% instinct!",
+        ])
+        mood = "High-Tempo Phonk"
+    elif genre == "PAWN_PROMOTION_RACE":
+        hook = random.choice([
+            "Insane pawn promotion race!",
+            "Who queens first?!",
+            "Passed pawn sprint to victory!",
+        ])
+        mood = "Tense Cinematic"
     elif genre == "BRILLIANT_MATE" or (result == "CHECKMATE" and total_moves <= 20):
         hook = random.choice([
             f"Brutal {total_moves}-move checkmate!",

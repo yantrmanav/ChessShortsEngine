@@ -5,6 +5,8 @@ export interface VideoRecord {
   game_id: string;
   platform: string;
   opening_name: string;
+  eco_code?: string;
+  video_genre?: string;
   theme: "Midnight Indigo" | "Emerald Obsidian" | string;
   title: string;
   description: string;
@@ -14,19 +16,57 @@ export interface VideoRecord {
   roast_popup: string;
   engagement_question: string;
   user_won: boolean | null;
-  status: "Queued" | "Rendering" | "Rendered" | "Private/Draft" | "Published" | "Failed";
+  excitement_score?: number;
+  status: string;
   youtube_video_id: string | null;
   instagram_media_id: string | null;
   video_url?: string | null;
+  b2_key?: string | null;
+  b2_size_bytes?: number | null;
+  storage_provider?: string | null;
   upload_requested?: boolean;
   views: number;
   likes: number;
   shares: number;
   comments: number;
+  engagement_rate?: number;
   generation_time_sec?: number | null;
   video_duration_sec?: number | null;
   title_refreshed: boolean;
   created_at: string;
+}
+
+export interface AutomationSettings {
+  id: number;
+  master_autopilot_enabled: boolean;
+  min_daily_uploads: number;
+  max_daily_uploads: number;
+  active_window_start: string;
+  active_window_end: string;
+  timezone: string;
+  youtube_auto_publish: boolean;
+  instagram_auto_publish: boolean;
+  render_batch_size: number;
+  last_worker_heartbeat: string | null;
+  last_worker_status: string;
+}
+
+export interface ScheduleSlot {
+  id: string;
+  schedule_date: string;
+  slot_index: number;
+  scheduled_for: string;
+  video_id: string | null;
+  status: string;
+  published_at: string | null;
+  video?: {
+    id: string;
+    game_id: string;
+    title: string;
+    video_genre?: string;
+    status: string;
+    opening_name?: string;
+  } | null;
 }
 
 export interface EngineSettings {

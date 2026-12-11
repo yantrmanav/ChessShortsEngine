@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 from dataclasses import dataclass
@@ -28,6 +29,8 @@ class AnonymizedGame:
     time_control_label: str
     format_pill: str
     opening_name: str
+    eco_code: str
+    pgn_hash: str
     result_raw: str
     termination: str
     user_won: bool | None
@@ -146,6 +149,7 @@ def _build_anonymized_game(
         or headers.get("ECOUrl", "").split("/")[-1].replace("-", " ")
         or "Chess Game"
     )
+    eco_code = (headers.get("ECO") or "").strip()
     termination = headers.get("Termination", "Normal")
 
     if flip_board:
@@ -155,8 +159,10 @@ def _build_anonymized_game(
         game.headers["White"] = "You"
         game.headers["Black"] = "Opponent"
 
-    exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=False)
+    exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=True)
     clean_pgn = game.accept(exporter)
+    moves_only = chess.pgn.StringExporter(headers=False, variations=False, comments=False)
+    pgn_hash = hashlib.sha256(game.accept(moves_only).encode("utf-8")).hexdigest()[:24]
 
     return AnonymizedGame(
         game_id=game_id,
@@ -169,6 +175,8 @@ def _build_anonymized_game(
         time_control_label=format_pill,
         format_pill=format_pill,
         opening_name=opening_name,
+        eco_code=eco_code,
+        pgn_hash=pgn_hash,
         result_raw=result_raw,
         termination=termination,
         user_won=user_won,
@@ -335,6 +343,27 @@ def fetch_backlog_games(
             print(f"[fetcher] Chess.com backlog error: {exc}")
 
     return [g for g in candidates if not is_processed_fn(g.game_id)][:limit]
+
+
+def fetch_all_archive_games(
+    lichess_user: str,
+    chesscom_user: str,
+    max_lichess: int = 2000,
+    max_chesscom_months: int = 36,
+) -> list[AnonymizedGame]:
+    """Incrementally fetch historical archives (up to 4,000+ games) newest-first."""
+    out: list[AnonymizedGame] = []
+    if chesscom_user:
+        try:
+            out.extend(fetch_chesscom_backlog(chesscom_user, limit=max_chesscom_months * 150))
+        except Exception as exc:
+            print(f"[fetcher] Chess.com archive error: {exc}")
+    if lichess_user:
+        try:
+            out.extend(fetch_lichess_games(lichess_user, limit=max_lichess, timeout=45))
+        except Exception as exc:
+            print(f"[fetcher] Lichess archive error: {exc}")
+    return out
 
 
 def load_pgn_file(pgn_path: str | Path, lichess_user: str, chesscom_user: str) -> AnonymizedGame:

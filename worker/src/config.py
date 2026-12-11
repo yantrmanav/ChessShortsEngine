@@ -60,6 +60,8 @@ class AppConfig:
     enable_instagram_publish: bool = False
     enable_voiceover: bool = True
     enable_gm_fallback: bool = True
+    auto_delete_from_b2_after_publish: bool = False
+    render_batch_size: int = 5
     channel_handle: str = "@BlunderVault"
     min_video_seconds: float = 18.0
     max_video_seconds: float = 40.0
@@ -144,6 +146,8 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         enable_instagram_publish=bool(raw.get("enable_instagram_publish", False)),
         enable_voiceover=bool(raw.get("enable_voiceover", True)),
         enable_gm_fallback=bool(raw.get("enable_gm_fallback", True)),
+        auto_delete_from_b2_after_publish=bool(raw.get("auto_delete_from_b2_after_publish", False)),
+        render_batch_size=int(raw.get("render_batch_size", 5)),
         channel_handle=str(raw.get("channel_handle", "@BlunderVault")),
         min_video_seconds=float(raw.get("min_video_seconds", 18.0)),
         max_video_seconds=float(raw.get("max_video_seconds", 40.0)),

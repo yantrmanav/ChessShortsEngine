@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getServerSupabase } from "@/lib/supabase-server";
 
 export async function PATCH(
@@ -55,11 +56,30 @@ export async function DELETE(
   const { id } = await context.params;
   const { data: existing } = await sb
     .from("videos")
-    .select("game_id, video_url")
+    .select("game_id, video_url, b2_key")
     .eq("id", id)
     .single();
 
-  if (existing?.video_url) {
+  if (existing?.b2_key) {
+    const endpoint = (process.env.B2_ENDPOINT_URL || "").trim();
+    const region = (process.env.B2_REGION || "ca-east-006").trim();
+    const keyId = (process.env.B2_KEY_ID || "").trim();
+    const appKey = (process.env.B2_APPLICATION_KEY || "").trim();
+    const bucket = (process.env.B2_BUCKET_NAME || "").trim();
+    if (endpoint && keyId && appKey && bucket) {
+      try {
+        const s3 = new S3Client({
+          endpoint,
+          region,
+          credentials: { accessKeyId: keyId, secretAccessKey: appKey },
+          forcePathStyle: true,
+        });
+        await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: existing.b2_key }));
+      } catch {
+        // ignore B2 delete failure
+      }
+    }
+  } else if (existing?.video_url) {
     const fileName = existing.video_url.split("/").pop();
     if (fileName) {
       await sb.storage.from("chess-videos").remove([fileName]);

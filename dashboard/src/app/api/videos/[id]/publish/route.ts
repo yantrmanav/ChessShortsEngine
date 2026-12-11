@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getServerSupabase } from "@/lib/supabase-server";
 
 export async function POST(
@@ -20,16 +22,38 @@ export async function POST(
   const igUserId = (process.env.IG_USER_ID || "").trim();
   const igToken = (process.env.IG_ACCESS_TOKEN || "").trim();
 
+  let playableUrl: string | null = video.video_url || null;
+  if (!playableUrl && video.b2_key) {
+    const endpoint = (process.env.B2_ENDPOINT_URL || "").trim();
+    const region = (process.env.B2_REGION || "ca-east-006").trim();
+    const keyId = (process.env.B2_KEY_ID || "").trim();
+    const appKey = (process.env.B2_APPLICATION_KEY || "").trim();
+    const bucket = (process.env.B2_BUCKET_NAME || "").trim();
+    if (endpoint && keyId && appKey && bucket) {
+      const s3 = new S3Client({
+        endpoint,
+        region,
+        credentials: { accessKeyId: keyId, secretAccessKey: appKey },
+        forcePathStyle: true,
+      });
+      playableUrl = await getSignedUrl(
+        s3,
+        new GetObjectCommand({ Bucket: bucket, Key: video.b2_key }),
+        { expiresIn: 3600 }
+      );
+    }
+  }
+
   if (!igContainerId) {
     if (!igUserId || !igToken) {
       igError = "IG_USER_ID / IG_ACCESS_TOKEN not configured on dashboard; queued for worker.";
-    } else if (!video.video_url) {
-      igError = "Missing Supabase video_url; queued for worker.";
+    } else if (!playableUrl) {
+      igError = "Missing B2 presigned URL or video_url; queued for worker.";
     } else {
       try {
         const params = new URLSearchParams({
           media_type: "REELS",
-          video_url: video.video_url,
+          video_url: playableUrl,
           caption: video.instagram_caption || video.title,
           access_token: igToken,
         });

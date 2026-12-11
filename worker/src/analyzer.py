@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -131,9 +132,26 @@ def analyze_game(
         had_lead = False
         comeback = False
         threw_win = False
+        has_promotion = False
+        has_quiet_bomb = False
+        has_opening_trap = False
+        has_sacrifice_cascade = False
+        has_endgame_squeeze = False
+        min_clock_sec: float | None = None
         user_sign = 1 if game.user_color == "white" else -1
 
+        node = pgn_game
         for idx, move in enumerate(mainline_moves):
+            node = node.variation(move) if node.variations else node
+            clk_match = re.search(r"\[%clk\s+(\d+):(\d+):(\d+(?:\.\d+)?)\]", node.comment or "")
+            if clk_match:
+                clk_sec = (
+                    int(clk_match.group(1)) * 3600
+                    + int(clk_match.group(2)) * 60
+                    + float(clk_match.group(3))
+                )
+                if min_clock_sec is None or clk_sec < min_clock_sec:
+                    min_clock_sec = clk_sec
             ply = idx + 1
             move_number = (idx // 2) + 1
             is_white = board.turn == chess.WHITE
@@ -190,6 +208,20 @@ def analyze_game(
             mover_is_user = (is_white and game.user_color == "white") or (
                 not is_white and game.user_color == "black"
             )
+
+            if is_promotion:
+                has_promotion = True
+            if not is_capture and not is_check and eval_swing >= 250 and is_best:
+                has_quiet_bomb = True
+            if 7 <= ply <= 30 and (eval_swing >= 250 or cp_loss > 250):
+                has_opening_trap = True
+            if is_capture and eval_swing >= 200 and is_best:
+                has_sacrifice_cascade = True
+
+            # Endgame squeeze check: <= 14 pieces, small +0.4 to +1.3 user edge converted to win
+            piece_count = len(board.piece_map())
+            if piece_count <= 14 and 40 <= user_eval <= 130 and game.user_won is True:
+                has_endgame_squeeze = True
 
             if cp_loss > 200:
                 classification = "blunder"
@@ -294,19 +326,34 @@ def analyze_game(
     is_exciting = max_eval_swing >= min_eval_swing_to_render or is_fast_mate or is_stalemate
     excitement_score = max_eval_swing + (300 if is_fast_mate else 0) + (250 if is_stalemate else 0) + (200 if comeback else 0)
 
-    # Determine diverse viral video genre
+    # Determine diverse viral video genre (13 genres)
+    first_two_sans = [m.san for m in analyzed_moves[:2]]
+    is_sideline = any(s in {"Nf3", "c4", "d3", "g3", "b3"} for s in first_two_sans)
     midgame_quiz_banner = ""
     if is_stalemate or (result_banner == "DRAW" and had_deficit):
         video_genre = "STALEMATE_TRAP"
+    elif min_clock_sec is not None and min_clock_sec < 15.0 and len(analyzed_moves) >= 20:
+        video_genre = "TIME_SCRAMBLE_CLUTCH"
+    elif has_promotion and len(analyzed_moves) >= 25:
+        video_genre = "PAWN_PROMOTION_RACE"
     elif comeback:
         video_genre = "COMEBACK"
     elif threw_win and blunder_maker == "user":
         video_genre = "THROW_ROAST"
+    elif has_opening_trap:
+        video_genre = "OPENING_TRAP_PUNISH"
+    elif has_quiet_bomb:
+        video_genre = "QUIET_MOVE_BOMB"
+    elif has_sacrifice_cascade:
+        video_genre = "SACRIFICE_CASCADE"
+    elif has_endgame_squeeze:
+        video_genre = "MAGNUS_ENDGAME_SQUEEZE"
+    elif is_sideline and game.user_won is True:
+        video_genre = "MAGNUS_SIDELINE_AMBUSH"
     elif (
         len(analyzed_moves) >= 22
         and abs(sum(ord(c) for c in game.game_id)) % 4 == 0
     ):
-        # Mid-game Quiz: start from turning point & pause 2.5s for viewer analysis
         turning_idx = max(
             12,
             min(
@@ -326,6 +373,7 @@ def analyze_game(
 
     summary_json = {
         "opening_name": game.opening_name,
+        "eco_code": game.eco_code,
         "total_moves": total_moves,
         "total_plies": len(analyzed_moves),
         "biggest_blunder_move": biggest_blunder_move,

@@ -107,42 +107,57 @@ def upload_to_instagram(
     mp4_path: Path,
     meta: ViralMetadata,
     cfg: AppConfig,
+    presigned_url: str | None = None,
 ) -> str | None:
-    """Zero-storage Instagram Reels upload via Meta Graph API resumable rupload."""
+    """Upload Reel to Instagram via presigned B2 URL or direct Meta rupload."""
     if not cfg.enable_instagram_upload or not cfg.ig_user_id or not cfg.ig_access_token:
         return None
 
     base_graph = "https://graph.facebook.com/v21.0"
-    init_resp = requests.post(
-        f"{base_graph}/{cfg.ig_user_id}/media",
-        params={
-            "media_type": "REELS",
-            "upload_type": "resumable",
-            "caption": meta.instagram_caption,
-            "access_token": cfg.ig_access_token,
-        },
-        timeout=30,
-    )
-    init_resp.raise_for_status()
-    init_data = init_resp.json()
-    container_id = init_data["id"]
-    upload_uri = init_data.get(
-        "uri", f"https://rupload.facebook.com/ig-api-upload/v21.0/{container_id}"
-    )
-
-    file_size = os.path.getsize(mp4_path)
-    with open(mp4_path, "rb") as f:
-        up_resp = requests.post(
-            upload_uri,
-            headers={
-                "Authorization": f"OAuth {cfg.ig_access_token}",
-                "offset": "0",
-                "file_size": str(file_size),
+    if presigned_url:
+        init_resp = requests.post(
+            f"{base_graph}/{cfg.ig_user_id}/media",
+            params={
+                "media_type": "REELS",
+                "video_url": presigned_url,
+                "caption": meta.instagram_caption,
+                "access_token": cfg.ig_access_token,
             },
-            data=f,
-            timeout=120,
+            timeout=30,
         )
-    up_resp.raise_for_status()
+        init_resp.raise_for_status()
+        container_id = init_resp.json()["id"]
+    else:
+        init_resp = requests.post(
+            f"{base_graph}/{cfg.ig_user_id}/media",
+            params={
+                "media_type": "REELS",
+                "upload_type": "resumable",
+                "caption": meta.instagram_caption,
+                "access_token": cfg.ig_access_token,
+            },
+            timeout=30,
+        )
+        init_resp.raise_for_status()
+        init_data = init_resp.json()
+        container_id = init_data["id"]
+        upload_uri = init_data.get(
+            "uri", f"https://rupload.facebook.com/ig-api-upload/v21.0/{container_id}"
+        )
+
+        file_size = os.path.getsize(mp4_path)
+        with open(mp4_path, "rb") as f:
+            up_resp = requests.post(
+                upload_uri,
+                headers={
+                    "Authorization": f"OAuth {cfg.ig_access_token}",
+                    "offset": "0",
+                    "file_size": str(file_size),
+                },
+                data=f,
+                timeout=120,
+            )
+        up_resp.raise_for_status()
 
     if not cfg.enable_instagram_publish:
         # Leave as uploaded Reel draft container without publishing publicly
@@ -169,7 +184,12 @@ def upload_to_instagram(
     return media_id
 
 
-def upload_video(mp4_path: Path, meta: ViralMetadata, cfg: AppConfig) -> UploadResult:
+def upload_video(
+    mp4_path: Path,
+    meta: ViralMetadata,
+    cfg: AppConfig,
+    presigned_url: str | None = None,
+) -> UploadResult:
     yt_id: str | None = None
     ig_id: str | None = None
 
@@ -179,7 +199,7 @@ def upload_video(mp4_path: Path, meta: ViralMetadata, cfg: AppConfig) -> UploadR
         print(f"[uploader] YouTube upload skipped/failed: {exc}")
 
     try:
-        ig_id = upload_to_instagram(mp4_path, meta, cfg)
+        ig_id = upload_to_instagram(mp4_path, meta, cfg, presigned_url=presigned_url)
     except Exception as exc:
         print(f"[uploader] Instagram upload skipped/failed: {exc}")
 

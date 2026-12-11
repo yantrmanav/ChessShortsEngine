@@ -3,14 +3,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
-  AreaChart as AreaIcon,
   BarChart3,
+  CalendarClock,
   Check,
   Clock,
   Copy,
   Edit3,
   Film,
   Flame,
+  HardDrive,
+  Lightbulb,
   Play,
   Plus,
   RefreshCw,
@@ -21,7 +23,9 @@ import {
   Trash2,
   TrendingUp,
   UploadCloud,
+  Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import {
   Area,
@@ -35,54 +39,89 @@ import {
   YAxis,
 } from "recharts";
 import {
+  AutomationSettings,
   DEMO_SETTINGS,
   DEMO_VIDEOS,
   EngineSettings,
+  ScheduleSlot,
+  supabase,
   VideoRecord,
 } from "@/lib/supabase";
 
-type Tab = "overview" | "studio" | "controls";
+type Tab = "overview" | "library" | "lab" | "controls";
+
+const DEFAULT_AUTOMATION: AutomationSettings = {
+  id: 1,
+  master_autopilot_enabled: true,
+  min_daily_uploads: 3,
+  max_daily_uploads: 5,
+  active_window_start: "08:00",
+  active_window_end: "22:30",
+  timezone: "Asia/Kolkata",
+  youtube_auto_publish: true,
+  instagram_auto_publish: true,
+  render_batch_size: 5,
+  last_worker_heartbeat: null,
+  last_worker_status: "idle",
+};
 
 export default function DashboardPage() {
   const [tab, setTab] = useState<Tab>("overview");
   const [videos, setVideos] = useState<VideoRecord[]>(DEMO_VIDEOS);
   const [settings, setSettings] = useState<EngineSettings>(DEMO_SETTINGS);
+  const [automation, setAutomation] = useState<AutomationSettings>(DEFAULT_AUTOMATION);
+  const [schedule, setSchedule] = useState<ScheduleSlot[]>([]);
+  const [b2Bytes, setB2Bytes] = useState<number>(0);
+
   const [dbConnected, setDbConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
-  const [backlogStatus, setBacklogStatus] = useState<string | null>(null);
+  const [triggeringWorker, setTriggeringWorker] = useState(false);
+  const [pruningB2, setPruningB2] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [genreFilter, setGenreFilter] = useState<string>("ALL");
   const [editingVideo, setEditingVideo] = useState<VideoRecord | null>(null);
   const [previewVideo, setPreviewVideo] = useState<VideoRecord | null>(null);
+  const [previewSignedUrl, setPreviewSignedUrl] = useState<string | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+
   const [pushingId, setPushingId] = useState<string | null>(null);
+  const [regenId, setRegenId] = useState<string | null>(null);
   const [refreshingMetricId, setRefreshingMetricId] = useState<string | null>(null);
-  const [pushNotice, setPushNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [creatingOpen, setCreatingOpen] = useState(false);
   const [newGameForm, setNewGameForm] = useState({
     game_id: "",
     opening_name: "Italian Game",
     title: "",
-    instagram_caption: "",
-    status: "Queued" as VideoRecord["status"],
+    status: "queued",
   });
+
+  const showToast = useCallback((text: string, isError = false) => {
+    setToast({ text, isError });
+    setTimeout(() => setToast(null), 5000);
+  }, []);
 
   const refreshData = useCallback(async () => {
     setLoading(true);
     try {
-      const [vRes, sRes] = await Promise.all([
+      const [vRes, sRes, aRes] = await Promise.all([
         fetch("/api/videos", { cache: "no-store" }),
         fetch("/api/settings", { cache: "no-store" }),
+        fetch("/api/automation", { cache: "no-store" }),
       ]);
-      const vJson = await vRes.json();
-      const sJson = await sRes.json();
+      const [vJson, sJson, aJson] = await Promise.all([vRes.json(), sRes.json(), aRes.json()]);
       if (Array.isArray(vJson.videos)) setVideos(vJson.videos);
       if (sJson.settings) setSettings(sJson.settings);
+      if (aJson.automation) setAutomation(aJson.automation);
+      if (Array.isArray(aJson.schedule)) setSchedule(aJson.schedule);
+      if (typeof aJson.b2_bytes === "number") setB2Bytes(aJson.b2_bytes);
       setDbConnected(Boolean(vJson.configured));
     } catch {
-      // keep fallback state
+      // keep existing state
     } finally {
       setLoading(false);
     }
@@ -92,21 +131,35 @@ export default function DashboardPage() {
     refreshData();
   }, [refreshData]);
 
+  // Real-time Supabase channel subscription when anon key is configured
+  useEffect(() => {
+    if (!supabase) return;
+    const channel = supabase
+      .channel("chess-studio-live")
+      .on("postgres_changes", { event: "*", schema: "public", table: "videos" }, () => refreshData())
+      .on("postgres_changes", { event: "*", schema: "public", table: "daily_schedule" }, () => refreshData())
+      .on("postgres_changes", { event: "*", schema: "public", table: "automation_settings" }, () => refreshData())
+      .subscribe();
+    return () => {
+      supabase?.removeChannel(channel);
+    };
+  }, [refreshData]);
+
   const pipelineCounts = useMemo(() => {
+    const norm = (s: string) => s.toLowerCase();
     return {
-      queued: videos.filter((v) => v.status === "Queued").length,
-      rendering: videos.filter((v) => v.status === "Rendering").length,
-      completed: videos.filter((v) => ["Rendered", "Private/Draft", "Published"].includes(v.status)).length,
-      draft: videos.filter((v) => v.status === "Private/Draft").length,
-      published: videos.filter((v) => v.status === "Published").length,
+      indexed: videos.length,
+      queued: videos.filter((v) => norm(v.status) === "queued").length,
+      rendering: videos.filter((v) => norm(v.status) === "rendering").length,
+      ready: videos.filter((v) => ["ready", "rendered"].includes(norm(v.status))).length,
+      draft: videos.filter((v) => norm(v.status) === "private/draft").length,
+      published: videos.filter((v) => norm(v.status) === "published").length,
     };
   }, [videos]);
 
   useEffect(() => {
     if (pipelineCounts.rendering === 0 && pipelineCounts.queued === 0) return;
-    const id = setInterval(() => {
-      refreshData();
-    }, 8000);
+    const id = setInterval(() => refreshData(), 10000);
     return () => clearInterval(id);
   }, [pipelineCounts.rendering, pipelineCounts.queued, refreshData]);
 
@@ -117,25 +170,53 @@ export default function DashboardPage() {
     const comments = videos.reduce((acc, v) => acc + (v.comments || 0), 0);
     const engagementRate =
       views > 0 ? (((likes + shares + comments) / views) * 100).toFixed(1) : "0.0";
-    const timed = videos.filter((v) => typeof v.generation_time_sec === "number" && v.generation_time_sec! > 0);
+    const timed = videos.filter((v) => typeof v.generation_time_sec === "number" && (v.generation_time_sec || 0) > 0);
     const avgGenSec = timed.length
       ? (timed.reduce((a, v) => a + (v.generation_time_sec || 0), 0) / timed.length).toFixed(1)
       : "—";
-    return { views, likes, shares, comments, count: videos.length, engagementRate, avgGenSec };
+    return { views, likes, shares, comments, engagementRate, avgGenSec };
   }, [videos]);
+
+  const genreStats = useMemo(() => {
+    const map: Record<string, { genre: string; count: number; views: number; engSum: number }> = {};
+    for (const v of videos) {
+      const g = v.video_genre || "CHAOS_BLUNDER";
+      if (!map[g]) map[g] = { genre: g, count: 0, views: 0, engSum: 0 };
+      map[g].count += 1;
+      map[g].views += v.views || 0;
+      map[g].engSum += Number(v.engagement_rate || 0);
+    }
+    return Object.values(map)
+      .map((item) => ({
+        genre: item.genre,
+        shortName: item.genre.replace(/_/g, " "),
+        count: item.count,
+        avgViews: Math.round(item.views / Math.max(1, item.count)),
+        avgEng: Number(((item.engSum / Math.max(1, item.count)) * 100).toFixed(1)),
+      }))
+      .sort((a, b) => b.avgViews - a.avgViews);
+  }, [videos]);
+
+  const topGenre = genreStats[0]?.shortName || "CHAOS BLUNDER";
+  const uniqueGenres = useMemo(
+    () => Array.from(new Set(videos.map((v) => v.video_genre || "CHAOS_BLUNDER"))),
+    [videos]
+  );
 
   const filteredVideos = useMemo(() => {
     return videos.filter((v) => {
-      const matchesStatus = statusFilter === "ALL" || v.status === statusFilter;
+      const st = v.status.toLowerCase();
+      const matchesStatus = statusFilter === "ALL" || st === statusFilter.toLowerCase();
+      const matchesGenre = genreFilter === "ALL" || (v.video_genre || "CHAOS_BLUNDER") === genreFilter;
       const q = searchQuery.trim().toLowerCase();
       const matchesQuery =
         !q ||
         v.title.toLowerCase().includes(q) ||
         v.opening_name.toLowerCase().includes(q) ||
         v.game_id.toLowerCase().includes(q);
-      return matchesStatus && matchesQuery;
+      return matchesStatus && matchesGenre && matchesQuery;
     });
-  }, [videos, statusFilter, searchQuery]);
+  }, [videos, statusFilter, genreFilter, searchQuery]);
 
   const trendChartData = useMemo(() => {
     return [...videos]
@@ -144,39 +225,130 @@ export default function DashboardPage() {
       .map((v, idx) => ({
         name: v.game_id.slice(-6) || `#${idx + 1}`,
         views: v.views || 0,
-        engagement: (v.likes || 0) + (v.comments || 0) + (v.shares || 0),
       }));
   }, [videos]);
 
-  const themeChartData = useMemo(() => {
-    const map: Record<string, { theme: string; views: number; count: number }> = {
-      "Midnight Indigo": { theme: "Theme A (Indigo)", views: 0, count: 0 },
-      "Emerald Obsidian": { theme: "Theme B (Emerald)", views: 0, count: 0 },
-    };
-    for (const v of videos) {
-      const bucket = map[v.theme] ?? { theme: v.theme, views: 0, count: 0 };
-      bucket.views += v.views || 0;
-      bucket.count += 1;
-      map[v.theme] = bucket;
-    }
-    return Object.values(map);
-  }, [videos]);
+  const b2GbUsed = (b2Bytes / 1024 ** 3).toFixed(2);
+  const b2Pct = Math.min(100, Math.round((b2Bytes / (10 * 1024 ** 3)) * 100));
 
-  const openingChartData = useMemo(() => {
-    const map: Record<string, { opening: string; wins: number; total: number; views: number }> = {};
-    for (const v of videos) {
-      const key = v.opening_name || "Chess";
-      if (!map[key]) map[key] = { opening: key, wins: 0, total: 0, views: 0 };
-      map[key].total += 1;
-      if (v.user_won) map[key].wins += 1;
-      map[key].views += v.views || 0;
+  const nextSlotCountdown = useMemo(() => {
+    const upcoming = schedule.find((s) => s.status === "scheduled" && new Date(s.scheduled_for) > new Date());
+    if (!upcoming) return "No pending slots today";
+    const diffMs = new Date(upcoming.scheduled_for).getTime() - Date.now();
+    const mins = Math.max(1, Math.round(diffMs / 60000));
+    const hrs = Math.floor(mins / 60);
+    return hrs > 0 ? `Next slot in ${hrs}h ${mins % 60}m` : `Next slot in ${mins}m`;
+  }, [schedule]);
+
+  const handleWatchVideo = async (v: VideoRecord) => {
+    setPreviewVideo(v);
+    setPreviewSignedUrl(null);
+    setLoadingPreview(true);
+    try {
+      const res = await fetch(`/api/video-url?id=${encodeURIComponent(v.id)}`);
+      const json = await res.json();
+      if (res.ok && json.url) {
+        setPreviewSignedUrl(json.url);
+      } else {
+        showToast(json.error || "Could not load video stream", true);
+      }
+    } finally {
+      setLoadingPreview(false);
     }
-    return Object.values(map).map((item) => ({
-      opening: item.opening.length > 14 ? `${item.opening.slice(0, 14)}…` : item.opening,
-      winRate: item.total ? Math.round((item.wins / item.total) * 100) : 0,
-      views: item.views,
-    }));
-  }, [videos]);
+  };
+
+  const handleToggleAutomation = async (patch: Partial<AutomationSettings>) => {
+    const next = { ...automation, ...patch };
+    setAutomation(next);
+    const res = await fetch("/api/automation", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(next),
+    });
+    if (res.ok) {
+      showToast("Autopilot settings updated");
+    } else {
+      showToast("Failed to update autopilot settings", true);
+    }
+  };
+
+  const handleTriggerWorker = async () => {
+    setTriggeringWorker(true);
+    try {
+      const res = await fetch("/api/worker/trigger", { method: "POST" });
+      const json = await res.json();
+      if (res.ok) {
+        showToast("GitHub Actions worker triggered! Rendering batch now.");
+      } else {
+        showToast(json.error || "Failed to trigger worker", true);
+      }
+    } finally {
+      setTriggeringWorker(false);
+    }
+  };
+
+  const handlePruneB2 = async () => {
+    if (!confirm("Delete B2 video files for already-published Shorts/Reels to free space?")) return;
+    setPruningB2(true);
+    try {
+      const res = await fetch("/api/b2/prune", { method: "POST" });
+      const json = await res.json();
+      if (res.ok) {
+        showToast(`Pruned ${json.pruned} published video(s) from Backblaze B2.`);
+        await refreshData();
+      } else {
+        showToast(json.error || "B2 prune failed", true);
+      }
+    } finally {
+      setPruningB2(false);
+    }
+  };
+
+  const handlePushToSocials = async (v: VideoRecord) => {
+    setPushingId(v.id);
+    try {
+      const res = await fetch(`/api/videos/${v.id}/publish`, { method: "POST" });
+      const json = await res.json();
+      if (res.ok) {
+        showToast(
+          json.ig_draft_created
+            ? `Pushed "${v.title}" to Instagram & queued for YouTube!`
+            : `Queued for YouTube. IG note: ${json.ig_error || "queued for worker"}`,
+          Boolean(json.ig_error && !json.ig_draft_created)
+        );
+        await refreshData();
+      } else {
+        showToast(json.error || "Push failed", true);
+      }
+    } finally {
+      setPushingId(null);
+    }
+  };
+
+  const handleRegenerateMetadata = async (v: VideoRecord) => {
+    setRegenId(v.id);
+    try {
+      const res = await fetch(`/api/videos/${v.id}/regenerate`, { method: "POST" });
+      if (res.ok) {
+        showToast(`Regenerated fresh Groq metadata for ${v.game_id}`);
+        await refreshData();
+      }
+    } finally {
+      setRegenId(null);
+    }
+  };
+
+  const handleRefreshMetrics = async (v: VideoRecord) => {
+    setRefreshingMetricId(v.id);
+    try {
+      const res = await fetch(`/api/videos/${v.id}/metrics`, { method: "POST" });
+      const json = await res.json();
+      showToast(json.note || "Metrics synced.", !res.ok);
+      if (res.ok) await refreshData();
+    } finally {
+      setRefreshingMetricId(null);
+    }
+  };
 
   const handleCopy = async (v: VideoRecord) => {
     const text = `${v.instagram_caption}\n\nTags: ${(v.tags || []).join(", ")}`;
@@ -187,25 +359,20 @@ export default function DashboardPage() {
 
   const handleSaveSettings = async (triggerBacklog = false) => {
     setSavingSettings(true);
-    const updated = {
-      ...settings,
-      backlog_requested: triggerBacklog || settings.backlog_requested,
-    };
+    const updated = { ...settings, backlog_requested: triggerBacklog || settings.backlog_requested };
     setSettings(updated);
     try {
-      const res = await fetch("/api/settings", {
+      await fetch("/api/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(updated),
       });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.settings) setSettings(json.settings);
-      }
-      if (triggerBacklog) {
-        setBacklogStatus("Backlog scan queued for worker!");
-        setTimeout(() => setBacklogStatus(null), 3000);
-      }
+      await fetch("/api/automation", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(automation),
+      });
+      showToast(triggerBacklog ? "4,000+ Archive Backfill queued!" : "Settings saved.");
     } finally {
       setSavingSettings(false);
     }
@@ -220,13 +387,7 @@ export default function DashboardPage() {
     });
     if (res.ok) {
       setCreatingOpen(false);
-      setNewGameForm({
-        game_id: "",
-        opening_name: "Italian Game",
-        title: "",
-        instagram_caption: "",
-        status: "Queued",
-      });
+      setNewGameForm({ game_id: "", opening_name: "Italian Game", title: "", status: "queued" });
       await refreshData();
     }
   };
@@ -255,154 +416,126 @@ export default function DashboardPage() {
   };
 
   const handleDeleteVideo = async (v: VideoRecord) => {
-    if (!confirm(`Delete "${v.title}" from Supabase?`)) return;
+    if (!confirm(`Delete "${v.title}" from Supabase & B2?`)) return;
     const res = await fetch(`/api/videos/${v.id}`, { method: "DELETE" });
     if (res.ok) {
       setVideos((prev) => prev.filter((item) => item.id !== v.id));
+      showToast("Deleted video and freed storage.");
     }
   };
 
-  const handlePushToSocials = async (v: VideoRecord) => {
-    setPushingId(v.id);
-    try {
-      const res = await fetch(`/api/videos/${v.id}/publish`, { method: "POST" });
-      const json = await res.json();
-      if (res.ok) {
-        if (json.ig_draft_created) {
-          setPushNotice({
-            text: `Pushed "${v.title}" to Instagram Draft & queued for YouTube Private!`,
-          });
-        } else {
-          setPushNotice({
-            text: `Queued for YouTube Private. IG note: ${json.ig_error || "queued for worker"}`,
-            isError: Boolean(json.ig_error),
-          });
-        }
-        setTimeout(() => setPushNotice(null), 6000);
-        await refreshData();
-      } else {
-        setPushNotice({ text: json.error || "Push failed", isError: true });
-        setTimeout(() => setPushNotice(null), 6000);
-      }
-    } finally {
-      setPushingId(null);
+  const handleSwapSlotVideo = async (slot: ScheduleSlot) => {
+    const readyList = videos.filter((v) => ["ready", "rendered"].includes(v.status.toLowerCase()) && v.id !== slot.video_id);
+    if (readyList.length === 0) {
+      showToast("No other ready videos available to swap.", true);
+      return;
     }
-  };
-
-  const handleRefreshMetrics = async (v: VideoRecord) => {
-    setRefreshingMetricId(v.id);
-    try {
-      const res = await fetch(`/api/videos/${v.id}/metrics`, { method: "POST" });
-      const json = await res.json();
-      setPushNotice({ text: json.note || "Metrics synced.", isError: !res.ok });
-      setTimeout(() => setPushNotice(null), 4000);
-      if (res.ok) await refreshData();
-    } finally {
-      setRefreshingMetricId(null);
+    const nextVid = readyList[0];
+    const res = await fetch(`/api/schedule/${slot.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ video_id: nextVid.id }),
+    });
+    if (res.ok) {
+      showToast(`Swapped slot #${slot.slot_index} to "${nextVid.title}"`);
+      await refreshData();
     }
   };
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-      {/* Frosted Glass Header */}
-      <header className="glass-panel mb-8 flex flex-col justify-between gap-4 rounded-3xl p-5 sm:flex-row sm:items-center">
-        <div className="flex items-center gap-4">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400/25 to-indigo-500/25 text-amber-300 ring-1 ring-white/15">
-            <Flame className="h-6 w-6" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
-                ChessShortsEngine Studio
-              </h1>
-              <span className="inline-flex items-center gap-1 rounded-full bg-white/5 px-2.5 py-0.5 text-[11px] font-medium text-slate-300 ring-1 ring-white/10">
-                <Sparkles className="h-3 w-3 text-amber-400" /> @BlunderVault
-              </span>
+    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+      {/* Top Command Bar */}
+      <header className="glass-panel mb-5 rounded-3xl p-5">
+        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+          <div className="flex items-center gap-4">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400/25 to-indigo-500/25 text-amber-300 ring-1 ring-white/15">
+              <Flame className="h-6 w-6" />
             </div>
-            <p className="mt-0.5 text-xs text-slate-400 sm:text-sm">
-              Lichess + Chess.com •{" "}
-              {dbConnected ? (
-                <span className="text-emerald-400">Live Supabase Sync</span>
-              ) : (
-                <span className="text-amber-400">Demo Mode</span>
-              )}
-            </p>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+                  ChessShortsEngine Studio
+                </h1>
+                <span className="inline-flex items-center gap-1 rounded-full bg-white/5 px-2.5 py-0.5 text-[11px] font-medium text-slate-300 ring-1 ring-white/10">
+                  <Sparkles className="h-3 w-3 text-amber-400" /> @BlunderVault
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/20">
+                  {dbConnected ? "Live Sync" : "Demo"}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Worker: <span className="text-slate-200">{automation.last_worker_status}</span> •{" "}
+                {nextSlotCountdown} • B2 Storage:{" "}
+                <span className="text-sky-300">{b2GbUsed} GB / 10.00 GB Free ({b2Pct}%)</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <ToggleChip
+              label="Autopilot"
+              active={automation.master_autopilot_enabled}
+              onClick={() => handleToggleAutomation({ master_autopilot_enabled: !automation.master_autopilot_enabled })}
+            />
+            <ToggleChip
+              label="YT Auto"
+              active={automation.youtube_auto_publish}
+              onClick={() => handleToggleAutomation({ youtube_auto_publish: !automation.youtube_auto_publish })}
+            />
+            <ToggleChip
+              label="IG Auto"
+              active={automation.instagram_auto_publish}
+              onClick={() => handleToggleAutomation({ instagram_auto_publish: !automation.instagram_auto_publish })}
+            />
+            <button
+              disabled={triggeringWorker}
+              onClick={handleTriggerWorker}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-3.5 py-2 text-xs font-semibold text-slate-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110 disabled:opacity-50"
+            >
+              <Zap className="h-3.5 w-3.5" /> {triggeringWorker ? "Starting..." : "Run Worker Now"}
+            </button>
+            <button
+              disabled={pruningB2}
+              onClick={handlePruneB2}
+              title="Prune Published from B2"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 ring-1 ring-white/10 hover:bg-white/10 disabled:opacity-50"
+            >
+              <HardDrive className="h-3.5 w-3.5 text-sky-400" /> Prune B2
+            </button>
+            <button
+              onClick={refreshData}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 ring-1 ring-white/10 hover:bg-white/10"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            onClick={refreshData}
-            className="flex items-center gap-1.5 rounded-xl bg-white/5 px-3.5 py-2 text-xs font-medium text-slate-200 ring-1 ring-white/10 transition hover:bg-white/10"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Sync
-          </button>
-          <div className="flex items-center gap-1 rounded-2xl bg-black/35 p-1 ring-1 ring-white/10">
-            <button
-              onClick={() => setTab("overview")}
-              className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
-                tab === "overview"
-                  ? "bg-gradient-to-r from-indigo-500 to-blue-600 text-white shadow-lg shadow-indigo-500/25"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <BarChart3 className="h-4 w-4" /> Overview
-            </button>
-            <button
-              onClick={() => setTab("studio")}
-              className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
-                tab === "studio"
-                  ? "bg-gradient-to-r from-indigo-500 to-blue-600 text-white shadow-lg shadow-indigo-500/25"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <Film className="h-4 w-4" /> Studio & Queue
-            </button>
-            <button
-              onClick={() => setTab("controls")}
-              className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
-                tab === "controls"
-                  ? "bg-gradient-to-r from-indigo-500 to-blue-600 text-white shadow-lg shadow-indigo-500/25"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <Settings2 className="h-4 w-4" /> Controls
-            </button>
+        {/* Navigation Tabs */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4">
+          <div className="flex flex-wrap items-center gap-1 rounded-2xl bg-black/35 p-1 ring-1 ring-white/10">
+            <TabBtn active={tab === "overview"} onClick={() => setTab("overview")} icon={<BarChart3 className="h-4 w-4" />} label="Overview & Schedule" />
+            <TabBtn active={tab === "library"} onClick={() => setTab("library")} icon={<Film className="h-4 w-4" />} label="Video Library" />
+            <TabBtn active={tab === "lab"} onClick={() => setTab("lab")} icon={<Lightbulb className="h-4 w-4" />} label="Optimization Lab" />
+            <TabBtn active={tab === "controls"} onClick={() => setTab("controls")} icon={<Settings2 className="h-4 w-4" />} label="Controls" />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <PipelinePill label="Indexed" count={pipelineCounts.indexed} color="text-slate-200 bg-white/5" />
+            <PipelinePill label="Queued" count={pipelineCounts.queued} color="text-slate-300 bg-white/5" />
+            <PipelinePill
+              label="Rendering"
+              count={pipelineCounts.rendering}
+              pulse={pipelineCounts.rendering > 0}
+              color={pipelineCounts.rendering > 0 ? "text-amber-300 bg-amber-500/15 ring-1 ring-amber-500/30" : "text-slate-400 bg-white/5"}
+            />
+            <PipelinePill label="Ready" count={pipelineCounts.ready} color="text-sky-300 bg-sky-500/15" />
+            <PipelinePill label="Published" count={pipelineCounts.published} color="text-emerald-300 bg-emerald-500/15" />
           </div>
         </div>
       </header>
 
-      {/* Live Pipeline Status Strip */}
-      <div className="glass-panel mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3.5 text-xs">
-        <div className="flex flex-wrap items-center gap-3">
-          <PipelinePill label="Queued" count={pipelineCounts.queued} color="text-slate-300 bg-white/5" />
-          <PipelinePill
-            label="Rendering"
-            count={pipelineCounts.rendering}
-            pulse={pipelineCounts.rendering > 0}
-            color={pipelineCounts.rendering > 0 ? "text-amber-300 bg-amber-500/15 ring-1 ring-amber-500/30" : "text-slate-300 bg-white/5"}
-          />
-          <PipelinePill label="Completed" count={pipelineCounts.completed} color="text-sky-300 bg-sky-500/15" />
-          <PipelinePill label="Private / Draft" count={pipelineCounts.draft} color="text-amber-300 bg-amber-500/15" />
-          <PipelinePill label="Published" count={pipelineCounts.published} color="text-emerald-300 bg-emerald-500/15" />
-          <span className="text-slate-400">
-            Free Storage: {videos.filter((v) => v.video_url).length} / ~120 videos (1 GB)
-          </span>
-        </div>
-        {pushNotice && (
-          <span
-            className={`rounded-full px-3 py-1 ring-1 ${
-              pushNotice.isError
-                ? "bg-amber-500/15 text-amber-200 ring-amber-500/30"
-                : "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
-            }`}
-          >
-            {pushNotice.text}
-          </span>
-        )}
-      </div>
-
-      {tab === "overview" ? (
+      {tab === "overview" && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard
@@ -415,37 +548,86 @@ export default function DashboardPage() {
             <KpiCard
               icon={<Film className="h-5 w-5 text-amber-400" />}
               glow="from-amber-500/20 to-transparent"
-              label="Videos Tracked"
-              value={totals.count.toString()}
-              sub="1080x1920 @ 60fps"
+              label="Archive Progress"
+              value={`${pipelineCounts.ready + pipelineCounts.published} / ${pipelineCounts.indexed}`}
+              sub={`${pipelineCounts.queued} queued in backlog`}
             />
             <KpiCard
               icon={<TrendingUp className="h-5 w-5 text-emerald-400" />}
               glow="from-emerald-500/20 to-transparent"
-              label="Engagement Rate"
+              label="Top Genre & Eng."
               value={`${totals.engagementRate}%`}
-              sub={`${totals.shares} shares across platforms`}
+              sub={`Top: ${topGenre}`}
             />
             <KpiCard
               icon={<Clock className="h-5 w-5 text-rose-400" />}
               glow="from-rose-500/20 to-transparent"
               label="Avg Render Time"
               value={totals.avgGenSec === "—" ? "—" : `${totals.avgGenSec}s`}
-              sub={`Daily cap: ${settings.max_uploads_per_day}/day`}
+              sub={`${automation.min_daily_uploads}-${automation.max_daily_uploads} daily auto-slots`}
             />
           </div>
 
-          {/* Views & Engagement Area Chart */}
+          {/* Today's Upload Schedule Timeline */}
           <div className="glass-panel rounded-3xl p-6">
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <AreaIcon className="h-5 w-5 text-sky-400" />
+                <CalendarClock className="h-5 w-5 text-amber-400" />
                 <h2 className="text-base font-semibold text-white">
-                  Views & Engagement Trajectory
+                  Today&apos;s Deterministic Upload Schedule ({automation.timezone})
                 </h2>
               </div>
-              <span className="text-xs text-slate-400">Latest {trendChartData.length} renders</span>
+              <span className="text-xs text-slate-400">{schedule.length} slots</span>
             </div>
+
+            {schedule.length === 0 ? (
+              <p className="text-sm text-slate-400">
+                Schedule will be auto-generated on the next 7-minute worker tick (click <strong>Run Worker Now</strong> to generate immediately).
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3 lg:grid-cols-5">
+                {schedule.map((slot) => (
+                  <div key={slot.id} className="rounded-2xl bg-white/[0.03] p-4 ring-1 ring-white/10">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-amber-300">Slot #{slot.slot_index}</span>
+                      <StatusBadge status={slot.status} />
+                    </div>
+                    <div className="mt-1 text-xs text-slate-400">
+                      {new Date(slot.scheduled_for).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </div>
+                    <div className="mt-2 line-clamp-2 text-sm font-medium text-white">
+                      {slot.video?.title || "Auto-assign next ready video"}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-500">
+                      {slot.video?.video_genre?.replace(/_/g, " ") || "Pending"}
+                    </div>
+                    {slot.status === "scheduled" && (
+                      <div className="mt-3 flex gap-1.5">
+                        <button
+                          onClick={() => handleSwapSlotVideo(slot)}
+                          className="rounded-lg bg-white/5 px-2 py-1 text-[11px] text-slate-200 ring-1 ring-white/10 hover:bg-white/10"
+                        >
+                          Swap
+                        </button>
+                        {slot.video?.id && (
+                          <button
+                            onClick={() => handlePushToSocials({ id: slot.video!.id, title: slot.video!.title } as VideoRecord)}
+                            className="rounded-lg bg-indigo-500/20 px-2 py-1 text-[11px] text-indigo-200 ring-1 ring-indigo-500/30 hover:bg-indigo-500/30"
+                          >
+                            Publish Now
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Views Trajectory */}
+          <div className="glass-panel rounded-3xl p-6">
+            <h2 className="mb-4 text-base font-semibold text-white">Views Trajectory</h2>
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={trendChartData}>
@@ -458,205 +640,152 @@ export default function DashboardPage() {
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
                   <XAxis dataKey="name" stroke="#94A3B8" fontSize={12} />
                   <YAxis stroke="#94A3B8" fontSize={12} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "rgba(15, 23, 42, 0.92)",
-                      borderColor: "rgba(255,255,255,0.12)",
-                      borderRadius: "12px",
-                      color: "#F8FAFC",
-                    }}
-                  />
+                  <Tooltip contentStyle={{ backgroundColor: "rgba(15,23,42,0.92)", borderColor: "rgba(255,255,255,0.12)", borderRadius: "12px" }} />
                   <Area type="monotone" dataKey="views" stroke="#38BDF8" strokeWidth={2.5} fill="url(#viewsGrad)" />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
           </div>
+        </div>
+      )}
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <div className="glass-panel rounded-3xl p-6">
-              <h2 className="mb-4 text-base font-semibold text-white">
-                Theme A (Midnight Indigo) vs Theme B (Emerald Obsidian)
-              </h2>
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={themeChartData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-                    <XAxis dataKey="theme" stroke="#94A3B8" fontSize={12} />
-                    <YAxis stroke="#94A3B8" fontSize={12} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: "rgba(15, 23, 42, 0.92)",
-                        borderColor: "rgba(255,255,255,0.12)",
-                        borderRadius: "12px",
-                        color: "#F8FAFC",
-                      }}
-                    />
-                    <Bar dataKey="views" fill="#6366F1" radius={[10, 10, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+      {tab === "lab" && (
+        <div className="space-y-6">
+          <div className="glass-panel rounded-3xl p-6">
+            <div className="mb-3 flex items-center gap-2">
+              <Lightbulb className="h-5 w-5 text-amber-400" />
+              <h2 className="text-base font-semibold text-white">What to Improve (Auto-Learning Insights)</h2>
             </div>
+            <p className="text-sm text-slate-300">
+              {genreStats.length > 1
+                ? `${genreStats[0].shortName} (${genreStats[0].avgViews} avg views) is outperforming ${genreStats[genreStats.length - 1].shortName}. The scheduler automatically boosts top genres (80%) while reserving 20% for exploration.`
+                : "Publish more videos across diverse genres to unlock genre-vs-views optimization weights."}
+            </p>
+          </div>
 
-            <div className="glass-panel rounded-3xl p-6">
-              <h2 className="mb-4 text-base font-semibold text-white">
-                Opening Views vs Win Rate (%)
-              </h2>
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={openingChartData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-                    <XAxis dataKey="opening" stroke="#94A3B8" fontSize={12} />
-                    <YAxis stroke="#94A3B8" fontSize={12} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: "rgba(15, 23, 42, 0.92)",
-                        borderColor: "rgba(255,255,255,0.12)",
-                        borderRadius: "12px",
-                        color: "#F8FAFC",
-                      }}
-                    />
-                    <Bar dataKey="views" fill="#10B981" radius={[10, 10, 0, 0]} />
-                    <Bar dataKey="winRate" fill="#F59E0B" radius={[10, 10, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+          <div className="glass-panel rounded-3xl p-6">
+            <h2 className="mb-4 text-base font-semibold text-white">Performance by Chess Genre</h2>
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={genreStats.slice(0, 8)}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
+                  <XAxis dataKey="shortName" stroke="#94A3B8" fontSize={11} />
+                  <YAxis stroke="#94A3B8" fontSize={12} />
+                  <Tooltip contentStyle={{ backgroundColor: "rgba(15,23,42,0.92)", borderColor: "rgba(255,255,255,0.12)", borderRadius: "12px" }} />
+                  <Bar dataKey="avgViews" fill="#6366F1" radius={[8, 8, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
             </div>
           </div>
         </div>
-      ) : tab === "controls" ? (
+      )}
+
+      {tab === "controls" && (
         <div className="glass-panel rounded-3xl p-6">
-          <div className="mb-6 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <Activity className="h-5 w-5 text-indigo-400" />
-              <h2 className="text-base font-semibold text-white">
-                Live Worker Controls & Backlog Trigger
-              </h2>
-            </div>
-            {backlogStatus && (
-              <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
-                {backlogStatus}
-              </span>
-            )}
-          </div>
-
-          <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <label className="flex items-center justify-between rounded-2xl bg-white/[0.03] p-4 ring-1 ring-white/10">
-              <div>
-                <div className="text-sm font-medium text-white">AI Voiceover (Edge-TTS)</div>
-                <div className="text-xs text-slate-400">Speak intro hook & blunder roast</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.enable_voiceover}
-                onChange={(e) => setSettings({ ...settings, enable_voiceover: e.target.checked })}
-                className="h-5 w-5 accent-indigo-500"
-              />
-            </label>
-
-            <label className="flex items-center justify-between rounded-2xl bg-white/[0.03] p-4 ring-1 ring-white/10">
-              <div>
-                <div className="text-sm font-medium text-white">GM Fallback Feed</div>
-                <div className="text-xs text-slate-400">Use Lichess TV if no user game in 24h</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.enable_gm_fallback}
-                onChange={(e) => setSettings({ ...settings, enable_gm_fallback: e.target.checked })}
-                className="h-5 w-5 accent-indigo-500"
-              />
-            </label>
-          </div>
-
+          <h2 className="mb-6 text-base font-semibold text-white">Automation & Backfill Controls</h2>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <label className="block text-sm">
-              <span className="text-slate-400">Max Uploads / Day</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={settings.max_uploads_per_day}
-                onChange={(e) => setSettings({ ...settings, max_uploads_per_day: Number(e.target.value) })}
-                className="mt-1.5 w-full rounded-xl bg-black/40 px-3 py-2.5 text-white ring-1 ring-white/10 focus:ring-indigo-500 focus:outline-none"
-              />
-            </label>
-
-            <label className="block text-sm">
-              <span className="text-slate-400">Min Eval Swing (cp)</span>
-              <input
-                type="number"
-                min={50}
-                max={800}
-                step={25}
-                value={settings.min_eval_swing_to_render}
-                onChange={(e) => setSettings({ ...settings, min_eval_swing_to_render: Number(e.target.value) })}
-                className="mt-1.5 w-full rounded-xl bg-black/40 px-3 py-2.5 text-white ring-1 ring-white/10 focus:ring-indigo-500 focus:outline-none"
-              />
-            </label>
-
-            <label className="block text-sm">
-              <span className="text-slate-400">Backlog Scan Limit</span>
-              <input
-                type="number"
-                min={10}
-                max={500}
-                step={10}
-                value={settings.backlog_limit}
-                onChange={(e) => setSettings({ ...settings, backlog_limit: Number(e.target.value) })}
-                className="mt-1.5 w-full rounded-xl bg-black/40 px-3 py-2.5 text-white ring-1 ring-white/10 focus:ring-indigo-500 focus:outline-none"
-              />
-            </label>
+            <InputField
+              label="Min Daily Uploads"
+              type="number"
+              value={String(automation.min_daily_uploads)}
+              onChange={(v) => setAutomation({ ...automation, min_daily_uploads: Number(v) })}
+            />
+            <InputField
+              label="Max Daily Uploads"
+              type="number"
+              value={String(automation.max_daily_uploads)}
+              onChange={(v) => setAutomation({ ...automation, max_daily_uploads: Number(v) })}
+            />
+            <InputField
+              label="Render Batch / Tick"
+              type="number"
+              value={String(automation.render_batch_size)}
+              onChange={(v) => setAutomation({ ...automation, render_batch_size: Number(v) })}
+            />
+            <InputField
+              label="Active Window Start"
+              value={automation.active_window_start}
+              onChange={(v) => setAutomation({ ...automation, active_window_start: v })}
+            />
+            <InputField
+              label="Active Window End"
+              value={automation.active_window_end}
+              onChange={(v) => setAutomation({ ...automation, active_window_end: v })}
+            />
+            <InputField
+              label="Min Eval Swing (cp)"
+              type="number"
+              value={String(settings.min_eval_swing_to_render)}
+              onChange={(v) => setSettings({ ...settings, min_eval_swing_to_render: Number(v) })}
+            />
           </div>
 
           <div className="mt-6 flex flex-wrap gap-3">
             <button
               disabled={savingSettings}
               onClick={() => handleSaveSettings(false)}
-              className="flex items-center gap-2 rounded-xl bg-white/10 px-4 py-2.5 text-sm font-medium text-white ring-1 ring-white/10 transition hover:bg-white/15 disabled:opacity-50"
+              className="rounded-xl bg-white/10 px-4 py-2.5 text-sm font-medium text-white ring-1 ring-white/10 hover:bg-white/15"
             >
               Save Settings
             </button>
             <button
               disabled={savingSettings}
               onClick={() => handleSaveSettings(true)}
-              className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 to-blue-600 px-4 py-2.5 text-sm font-medium text-white shadow-lg shadow-indigo-500/25 transition hover:brightness-110 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 to-blue-600 px-4 py-2.5 text-sm font-medium text-white shadow-lg shadow-indigo-500/25"
             >
-              <RefreshCw className="h-4 w-4" /> Queue Backlog Scan
+              <RefreshCw className="h-4 w-4" /> Queue 4,000+ Archive Backfill
             </button>
           </div>
         </div>
-      ) : (
+      )}
+
+      {tab === "library" && (
         <div className="space-y-4">
           <div className="glass-panel flex flex-col justify-between gap-3 rounded-2xl p-4 sm:flex-row sm:items-center">
-            <div className="flex flex-1 items-center gap-3">
-              <div className="relative flex-1 max-w-sm">
+            <div className="flex flex-1 flex-wrap items-center gap-3">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
                 <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                 <input
                   type="text"
                   placeholder="Search title, opening, or game ID..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full rounded-xl bg-black/40 py-2 pl-9 pr-3 text-sm text-white ring-1 ring-white/10 focus:ring-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl bg-black/40 py-2 pl-9 pr-3 text-sm text-white ring-1 ring-white/10 focus:outline-none"
                 />
               </div>
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="rounded-xl bg-black/40 px-3 py-2 text-sm text-slate-200 ring-1 ring-white/10 focus:ring-indigo-500 focus:outline-none"
+                className="rounded-xl bg-black/40 px-3 py-2 text-sm text-slate-200 ring-1 ring-white/10"
               >
                 <option value="ALL">All Statuses</option>
-                <option value="Rendering">Rendering</option>
-                <option value="Published">Published</option>
+                <option value="queued">Queued</option>
+                <option value="rendering">Rendering</option>
+                <option value="ready">Ready</option>
+                <option value="scheduled">Scheduled</option>
                 <option value="Private/Draft">Private/Draft</option>
-                <option value="Rendered">Rendered</option>
-                <option value="Queued">Queued</option>
+                <option value="published">Published</option>
+                <option value="failed">Failed</option>
+              </select>
+              <select
+                value={genreFilter}
+                onChange={(e) => setGenreFilter(e.target.value)}
+                className="rounded-xl bg-black/40 px-3 py-2 text-sm text-slate-200 ring-1 ring-white/10"
+              >
+                <option value="ALL">All Genres</option>
+                {uniqueGenres.map((g) => (
+                  <option key={g} value={g}>
+                    {g.replace(/_/g, " ")}
+                  </option>
+                ))}
               </select>
             </div>
 
             <button
               onClick={() => setCreatingOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 to-blue-600 px-4 py-2 text-sm font-medium text-white shadow-lg shadow-indigo-500/25 transition hover:brightness-110"
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 to-blue-600 px-4 py-2 text-sm font-medium text-white"
             >
-              <Plus className="h-4 w-4" /> Add / Queue Video
+              <Plus className="h-4 w-4" /> Add / Queue
             </button>
           </div>
 
@@ -665,9 +794,9 @@ export default function DashboardPage() {
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-white/10 bg-white/[0.03] text-xs uppercase text-slate-400">
                   <tr>
-                    <th className="px-5 py-4">Video & Roast</th>
+                    <th className="px-5 py-4">Video & Genre</th>
                     <th className="px-5 py-4">Theme / Opening</th>
-                    <th className="px-5 py-4">Render</th>
+                    <th className="px-5 py-4">Storage / Render</th>
                     <th className="px-5 py-4">Status</th>
                     <th className="px-5 py-4">Engagement</th>
                     <th className="px-5 py-4 text-right">Actions</th>
@@ -679,41 +808,43 @@ export default function DashboardPage() {
                       <td className="px-5 py-4">
                         <div className="font-semibold text-white">{v.title}</div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-300 ring-1 ring-indigo-500/25">
+                            {(v.video_genre || "CHAOS_BLUNDER").replace(/_/g, " ")}
+                          </span>
                           {v.roast_popup && (
-                            <span className="rounded-md bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-300 ring-1 ring-rose-500/25">
+                            <span className="rounded-md bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-300">
                               {v.roast_popup}
                             </span>
                           )}
-                          <span className="text-xs text-slate-400">{v.suggested_audio_mood}</span>
                         </div>
                       </td>
                       <td className="px-5 py-4 text-slate-300">
                         <div>{v.theme}</div>
-                        <div className="text-xs text-slate-500">{v.opening_name}</div>
+                        <div className="text-xs text-slate-500">
+                          {v.eco_code ? `${v.eco_code} • ` : ""}{v.opening_name}
+                        </div>
                       </td>
                       <td className="px-5 py-4 text-xs text-slate-300">
                         <div>{v.generation_time_sec ? `${v.generation_time_sec}s render` : "—"}</div>
                         <div className="text-slate-500">
-                          {v.video_duration_sec ? `${v.video_duration_sec}s len` : v.platform}
+                          {v.b2_key ? "B2 Private" : v.video_url ? "Supabase" : "Queued"}
                         </div>
                       </td>
                       <td className="px-5 py-4">
                         <StatusBadge status={v.status} />
                       </td>
                       <td className="px-5 py-4 text-slate-300">
-                        <div className="font-medium text-white">
-                          {(v.views || 0).toLocaleString()} views
-                        </div>
+                        <div className="font-medium text-white">{(v.views || 0).toLocaleString()} views</div>
                         <div className="text-xs text-slate-400">
                           {v.likes} likes • {v.comments} cmts • {v.shares} shares
                         </div>
                       </td>
                       <td className="px-5 py-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          {v.video_url && (
+                          {(v.b2_key || v.video_url) && (
                             <button
-                              onClick={() => setPreviewVideo(v)}
-                              title="Watch Video"
+                              onClick={() => handleWatchVideo(v)}
+                              title="Play from Private B2 / Storage"
                               className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-300 ring-1 ring-sky-500/30 hover:bg-sky-500/25"
                             >
                               <Play className="h-3.5 w-3.5" /> Watch
@@ -722,40 +853,44 @@ export default function DashboardPage() {
                           <button
                             disabled={pushingId === v.id}
                             onClick={() => handlePushToSocials(v)}
-                            title="Push to YouTube (Private) & Instagram (Draft)"
+                            title="Publish to YT & IG"
                             className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2.5 py-1.5 text-xs font-medium text-indigo-200 ring-1 ring-indigo-500/30 hover:bg-indigo-500/30 disabled:opacity-50"
                           >
                             <Send className="h-3.5 w-3.5" /> {pushingId === v.id ? "..." : "Push"}
                           </button>
                           <button
+                            disabled={regenId === v.id}
+                            onClick={() => handleRegenerateMetadata(v)}
+                            title="Regenerate Groq Title & Caption"
+                            className="inline-flex items-center rounded-lg bg-white/5 p-1.5 text-amber-300 ring-1 ring-white/10 hover:bg-white/10"
+                          >
+                            <Wand2 className={`h-3.5 w-3.5 ${regenId === v.id ? "animate-spin" : ""}`} />
+                          </button>
+                          <button
                             disabled={refreshingMetricId === v.id}
                             onClick={() => handleRefreshMetrics(v)}
-                            title="Refresh Reel / Short Metrics"
-                            className="inline-flex items-center rounded-lg bg-white/5 p-1.5 text-slate-200 ring-1 ring-white/10 hover:bg-white/10 disabled:opacity-50"
+                            title="Refresh Metrics"
+                            className="inline-flex items-center rounded-lg bg-white/5 p-1.5 text-slate-200 ring-1 ring-white/10 hover:bg-white/10"
                           >
                             <Activity className={`h-3.5 w-3.5 ${refreshingMetricId === v.id ? "animate-spin text-sky-400" : ""}`} />
                           </button>
                           <button
                             onClick={() => handleCopy(v)}
-                            title="Copy Caption & Tags"
-                            className="inline-flex items-center gap-1 rounded-lg bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 ring-1 ring-white/10 hover:bg-white/10"
+                            title="Copy Caption"
+                            className="inline-flex items-center rounded-lg bg-white/5 p-1.5 text-slate-200 ring-1 ring-white/10 hover:bg-white/10"
                           >
-                            {copiedId === v.id ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-400" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
+                            {copiedId === v.id ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                           </button>
                           <button
                             onClick={() => setEditingVideo({ ...v })}
-                            title="Edit Video"
+                            title="Edit"
                             className="inline-flex items-center rounded-lg bg-white/5 p-1.5 text-slate-200 ring-1 ring-white/10 hover:bg-white/10"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                           </button>
                           <button
                             onClick={() => handleDeleteVideo(v)}
-                            title="Delete Video"
+                            title="Delete"
                             className="inline-flex items-center rounded-lg bg-rose-500/15 p-1.5 text-rose-400 ring-1 ring-rose-500/25 hover:bg-rose-500/25"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -778,20 +913,22 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {previewVideo && previewVideo.video_url && (
-        <Modal title={previewVideo.title} onClose={() => setPreviewVideo(null)}>
+      {previewVideo && (
+        <Modal title={previewVideo.title} onClose={() => { setPreviewVideo(null); setPreviewSignedUrl(null); }}>
           <div className="flex flex-col items-center gap-4">
-            <video
-              controls
-              autoPlay
-              playsInline
-              src={previewVideo.video_url}
-              className="max-h-[68vh] w-auto rounded-2xl border border-white/10 bg-black"
-            />
-            <div className="w-full rounded-xl bg-black/40 p-3 text-xs text-slate-300 ring-1 ring-white/10">
-              <div className="font-medium text-white">Instagram Caption</div>
-              <p className="mt-1 whitespace-pre-wrap text-slate-400">{previewVideo.instagram_caption}</p>
-            </div>
+            {loadingPreview ? (
+              <div className="py-16 text-sm text-slate-400">Generating signed B2 stream URL...</div>
+            ) : previewSignedUrl ? (
+              <video
+                controls
+                autoPlay
+                playsInline
+                src={previewSignedUrl}
+                className="max-h-[68vh] w-auto rounded-2xl border border-white/10 bg-black"
+              />
+            ) : (
+              <div className="py-10 text-sm text-rose-400">Video stream unavailable.</div>
+            )}
           </div>
         </Modal>
       )}
@@ -799,37 +936,12 @@ export default function DashboardPage() {
       {creatingOpen && (
         <Modal title="Queue / Add Video" onClose={() => setCreatingOpen(false)}>
           <form onSubmit={handleCreateVideo} className="space-y-4">
-            <InputField
-              label="Game ID"
-              value={newGameForm.game_id}
-              onChange={(v) => setNewGameForm({ ...newGameForm, game_id: v })}
-              placeholder="lichess_abc123"
-            />
-            <InputField
-              label="Opening"
-              value={newGameForm.opening_name}
-              onChange={(v) => setNewGameForm({ ...newGameForm, opening_name: v })}
-            />
-            <InputField
-              label="Title (#Shorts)"
-              value={newGameForm.title}
-              onChange={(v) => setNewGameForm({ ...newGameForm, title: v })}
-              placeholder="Insane Queen Sacrifice! #Shorts"
-            />
+            <InputField label="Game ID" value={newGameForm.game_id} onChange={(v) => setNewGameForm({ ...newGameForm, game_id: v })} placeholder="lichess_abc123" />
+            <InputField label="Opening" value={newGameForm.opening_name} onChange={(v) => setNewGameForm({ ...newGameForm, opening_name: v })} />
+            <InputField label="Title (#Shorts)" value={newGameForm.title} onChange={(v) => setNewGameForm({ ...newGameForm, title: v })} />
             <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setCreatingOpen(false)}
-                className="rounded-xl bg-white/10 px-4 py-2 text-sm text-slate-300"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white"
-              >
-                Create
-              </button>
+              <button type="button" onClick={() => setCreatingOpen(false)} className="rounded-xl bg-white/10 px-4 py-2 text-sm text-slate-300">Cancel</button>
+              <button type="submit" className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white">Create</button>
             </div>
           </form>
         </Modal>
@@ -838,18 +950,14 @@ export default function DashboardPage() {
       {editingVideo && (
         <Modal title="Edit Video & Metrics" onClose={() => setEditingVideo(null)}>
           <form onSubmit={handleUpdateVideo} className="space-y-3">
-            <InputField
-              label="Title"
-              value={editingVideo.title}
-              onChange={(v) => setEditingVideo({ ...editingVideo, title: v })}
-            />
+            <InputField label="Title" value={editingVideo.title} onChange={(v) => setEditingVideo({ ...editingVideo, title: v })} />
             <label className="block text-sm">
               <span className="text-slate-400">Instagram Caption</span>
               <textarea
                 rows={3}
                 value={editingVideo.instagram_caption}
                 onChange={(e) => setEditingVideo({ ...editingVideo, instagram_caption: e.target.value })}
-                className="mt-1 w-full rounded-xl bg-black/40 p-2.5 text-sm text-white ring-1 ring-white/10 focus:ring-indigo-500 focus:outline-none"
+                className="mt-1 w-full rounded-xl bg-black/40 p-2.5 text-sm text-white ring-1 ring-white/10"
               />
             </label>
             <div className="grid grid-cols-2 gap-3">
@@ -857,97 +965,76 @@ export default function DashboardPage() {
                 <span className="text-slate-400">Status</span>
                 <select
                   value={editingVideo.status}
-                  onChange={(e) =>
-                    setEditingVideo({
-                      ...editingVideo,
-                      status: e.target.value as VideoRecord["status"],
-                    })
-                  }
+                  onChange={(e) => setEditingVideo({ ...editingVideo, status: e.target.value })}
                   className="mt-1 w-full rounded-xl bg-black/40 px-3 py-2 text-sm text-white ring-1 ring-white/10"
                 >
-                  <option value="Queued">Queued</option>
-                  <option value="Rendered">Rendered</option>
+                  <option value="queued">queued</option>
+                  <option value="ready">ready</option>
+                  <option value="scheduled">scheduled</option>
                   <option value="Private/Draft">Private/Draft</option>
-                  <option value="Published">Published</option>
-                  <option value="Failed">Failed</option>
+                  <option value="published">published</option>
+                  <option value="failed">failed</option>
                 </select>
               </label>
-              <InputField
-                label="Views"
-                type="number"
-                value={String(editingVideo.views || 0)}
-                onChange={(v) => setEditingVideo({ ...editingVideo, views: Number(v) })}
-              />
-            </div>
-            <div className="grid grid-cols-3 gap-3">
-              <InputField
-                label="Likes"
-                type="number"
-                value={String(editingVideo.likes || 0)}
-                onChange={(v) => setEditingVideo({ ...editingVideo, likes: Number(v) })}
-              />
-              <InputField
-                label="Comments"
-                type="number"
-                value={String(editingVideo.comments || 0)}
-                onChange={(v) => setEditingVideo({ ...editingVideo, comments: Number(v) })}
-              />
-              <InputField
-                label="Shares"
-                type="number"
-                value={String(editingVideo.shares || 0)}
-                onChange={(v) => setEditingVideo({ ...editingVideo, shares: Number(v) })}
-              />
+              <InputField label="Views" type="number" value={String(editingVideo.views || 0)} onChange={(v) => setEditingVideo({ ...editingVideo, views: Number(v) })} />
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingVideo(null)}
-                className="rounded-xl bg-white/10 px-4 py-2 text-sm text-slate-300"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white"
-              >
-                Save Changes
-              </button>
+              <button type="button" onClick={() => setEditingVideo(null)} className="rounded-xl bg-white/10 px-4 py-2 text-sm text-slate-300">Cancel</button>
+              <button type="submit" className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white">Save Changes</button>
             </div>
           </form>
         </Modal>
       )}
 
-      {pushNotice && (
+      {toast && (
         <div
           className={`glass-panel fixed right-5 bottom-5 z-50 max-w-md rounded-2xl px-4 py-3 text-xs font-medium shadow-2xl ${
-            pushNotice.isError ? "border-amber-500/40 text-amber-200" : "border-emerald-500/40 text-emerald-200"
+            toast.isError ? "border-amber-500/40 text-amber-200" : "border-emerald-500/40 text-emerald-200"
           }`}
         >
-          {pushNotice.text}
+          {toast.text}
         </div>
       )}
     </div>
   );
 }
 
-function Modal({
-  title,
-  onClose,
-  children,
-}: {
-  title: string;
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
+function ToggleChip({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ring-1 transition ${
+        active
+          ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+          : "bg-white/5 text-slate-400 ring-white/10"
+      }`}
+    >
+      <span className={`h-2 w-2 rounded-full ${active ? "bg-emerald-400" : "bg-slate-500"}`} />
+      {label}
+    </button>
+  );
+}
+
+function TabBtn({ active, onClick, icon, label }: { active: boolean; onClick: () => void; icon: React.ReactNode; label: string }) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium transition sm:text-sm ${
+        active ? "bg-gradient-to-r from-indigo-500 to-blue-600 text-white shadow-lg shadow-indigo-500/25" : "text-slate-400 hover:text-white"
+      }`}
+    >
+      {icon} {label}
+    </button>
+  );
+}
+
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
       <div className="glass-panel w-full max-w-lg rounded-3xl p-6">
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-lg font-semibold text-white">{title}</h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-white">
-            <X className="h-5 w-5" />
-          </button>
+          <button onClick={onClose} className="text-slate-400 hover:text-white"><X className="h-5 w-5" /></button>
         </div>
         {children}
       </div>
@@ -955,19 +1042,7 @@ function Modal({
   );
 }
 
-function InputField({
-  label,
-  value,
-  onChange,
-  placeholder,
-  type = "text",
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-  type?: string;
-}) {
+function InputField({ label, value, onChange, placeholder, type = "text" }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; type?: string }) {
   return (
     <label className="block text-sm">
       <span className="text-slate-400">{label}</span>
@@ -976,27 +1051,15 @@ function InputField({
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="mt-1 w-full rounded-xl bg-black/40 px-3 py-2 text-sm text-white ring-1 ring-white/10 focus:ring-indigo-500 focus:outline-none"
+        className="mt-1 w-full rounded-xl bg-black/40 px-3 py-2 text-sm text-white ring-1 ring-white/10 focus:outline-none"
       />
     </label>
   );
 }
 
-function KpiCard({
-  icon,
-  glow,
-  label,
-  value,
-  sub,
-}: {
-  icon: React.ReactNode;
-  glow: string;
-  label: string;
-  value: string;
-  sub: string;
-}) {
+function KpiCard({ icon, glow, label, value, sub }: { icon: React.ReactNode; glow: string; label: string; value: string; sub: string }) {
   return (
-    <div className={`glass-panel relative overflow-hidden rounded-3xl p-5`}>
+    <div className="glass-panel relative overflow-hidden rounded-3xl p-5">
       <div className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${glow} opacity-60`} />
       <div className="relative">
         <div className="flex items-center justify-between">
@@ -1010,19 +1073,9 @@ function KpiCard({
   );
 }
 
-function PipelinePill({
-  label,
-  count,
-  color,
-  pulse = false,
-}: {
-  label: string;
-  count: number;
-  color: string;
-  pulse?: boolean;
-}) {
+function PipelinePill({ label, count, color, pulse = false }: { label: string; count: number; color: string; pulse?: boolean }) {
   return (
-    <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1 font-medium ${color}`}>
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium ${color}`}>
       {pulse && <span className="h-2 w-2 animate-ping rounded-full bg-amber-400" />}
       <span>{label}:</span>
       <span className="font-bold">{count}</span>
@@ -1030,21 +1083,22 @@ function PipelinePill({
   );
 }
 
-function StatusBadge({ status }: { status: VideoRecord["status"] }) {
-  const styles: Record<VideoRecord["status"], string> = {
-    Published: "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30",
-    "Private/Draft": "bg-amber-500/15 text-amber-300 ring-amber-500/30",
-    Rendered: "bg-sky-500/15 text-sky-300 ring-sky-500/30",
-    Rendering: "bg-amber-500/20 text-amber-200 ring-amber-400/40 animate-pulse",
-    Queued: "bg-slate-500/15 text-slate-300 ring-slate-500/30",
-    Failed: "bg-rose-500/15 text-rose-300 ring-rose-500/30",
-  };
+function StatusBadge({ status }: { status: string }) {
+  const s = status.toLowerCase();
+  const style =
+    s === "published"
+      ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+      : s === "private/draft" || s === "scheduled"
+      ? "bg-amber-500/15 text-amber-300 ring-amber-500/30"
+      : s === "ready" || s === "rendered"
+      ? "bg-sky-500/15 text-sky-300 ring-sky-500/30"
+      : s === "rendering"
+      ? "bg-amber-500/20 text-amber-200 ring-amber-400/40 animate-pulse"
+      : s === "failed"
+      ? "bg-rose-500/15 text-rose-300 ring-rose-500/30"
+      : "bg-slate-500/15 text-slate-300 ring-slate-500/30";
   return (
-    <span
-      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ${
-        styles[status] || styles.Rendered
-      }`}
-    >
+    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ${style}`}>
       <UploadCloud className="h-3 w-3" />
       {status}
     </span>

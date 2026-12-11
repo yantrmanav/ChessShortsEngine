@@ -1,15 +1,50 @@
-"""Supabase sync client for logging videos, reading dashboard settings, and metrics."""
+"""Supabase & Backblaze B2 (ca-east-006) sync client for ChessShortsEngine."""
 
 from __future__ import annotations
 
+import os
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from src.config import AppConfig
 
 
+def _get_b2_config() -> tuple[str, str, str, str, str]:
+    endpoint = os.getenv("B2_ENDPOINT_URL", "").strip()
+    region = os.getenv("B2_REGION", "").strip()
+    if not region and endpoint:
+        m = re.search(r"s3\.([a-z0-9-]+)\.backblazeb2\.com", endpoint)
+        if m:
+            region = m.group(1)
+    region = region or "ca-east-006"
+    key_id = os.getenv("B2_KEY_ID", "").strip()
+    app_key = os.getenv("B2_APPLICATION_KEY", "").strip()
+    bucket = os.getenv("B2_BUCKET_NAME", "").strip()
+    return endpoint, region, key_id, app_key, bucket
+
+
+def _make_b2_client() -> tuple[Any, str] | tuple[None, str]:
+    endpoint, region, key_id, app_key, bucket = _get_b2_config()
+    if not (endpoint and key_id and app_key and bucket):
+        return None, ""
+    import boto3
+    from botocore.config import Config
+
+    client = boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        region_name=region,
+        aws_access_key_id=key_id,
+        aws_secret_access_key=app_key,
+        config=Config(signature_version="s3v4"),
+    )
+    return client, bucket
+
+
 class SupabaseSync:
-    """Thin wrapper around supabase-py with graceful no-op when unconfigured."""
+    """Handles Supabase DB sync + Private Backblaze B2 video storage."""
 
     def __init__(self, cfg: AppConfig) -> None:
         self.client: Any = None
@@ -29,8 +64,16 @@ class SupabaseSync:
         if not self.client:
             return False
         try:
-            res = self.client.table("videos").select("id").eq("game_id", game_id).limit(1).execute()
-            return bool(res.data)
+            res = (
+                self.client.table("videos")
+                .select("id,status")
+                .eq("game_id", game_id)
+                .limit(1)
+                .execute()
+            )
+            if not res.data:
+                return False
+            return res.data[0].get("status") != "queued"
         except Exception:
             return False
 
@@ -38,73 +81,170 @@ class SupabaseSync:
         if not self.client:
             return 0
         try:
-            res = self.client.table("videos").select("id", count="exact").execute()
+            res = (
+                self.client.table("videos")
+                .select("id", count="exact")
+                .neq("status", "queued")
+                .execute()
+            )
             return int(res.count or 0)
         except Exception:
             return 0
 
-    def upload_video_to_storage(self, mp4_path: Any) -> str | None:
-        """Upload MP4 to Cloudflare R2 (10GB free, ~1,250 videos) if configured, else Supabase Storage."""
-        import os
-        from pathlib import Path
-
+    def upload_video_to_storage(self, mp4_path: Path, game_id: str) -> dict[str, Any]:
+        """Upload MP4 to private Backblaze B2 (videos/<game_id>.mp4), falling back to Supabase Storage."""
         p = Path(mp4_path)
-        remote_name = p.name
-
-        r2_endpoint = os.getenv("R2_ENDPOINT_URL", "").strip()
-        r2_key = os.getenv("R2_ACCESS_KEY_ID", "").strip()
-        r2_secret = os.getenv("R2_SECRET_ACCESS_KEY", "").strip()
-        r2_bucket = os.getenv("R2_BUCKET_NAME", "chess-videos").strip()
-        r2_public = os.getenv("R2_PUBLIC_URL", "").strip().rstrip("/")
-
-        if r2_endpoint and r2_key and r2_secret and r2_public:
+        size_bytes = p.stat().st_size if p.exists() else 0
+        b2_client, bucket = _make_b2_client()
+        if b2_client and bucket:
+            b2_key = f"videos/{game_id}.mp4"
             try:
-                import boto3
-
-                s3 = boto3.client(
-                    "s3",
-                    endpoint_url=r2_endpoint,
-                    aws_access_key_id=r2_key,
-                    aws_secret_access_key=r2_secret,
-                    region_name="auto",
-                )
-                s3.upload_file(
+                b2_client.upload_file(
                     str(p),
-                    r2_bucket,
-                    remote_name,
+                    bucket,
+                    b2_key,
                     ExtraArgs={"ContentType": "video/mp4"},
                 )
-                return f"{r2_public}/{remote_name}"
+                return {
+                    "b2_key": b2_key,
+                    "b2_size_bytes": size_bytes,
+                    "storage_provider": "b2",
+                    "video_url": None,
+                }
             except Exception as exc:
-                print(f"[db_sync] R2 upload failed ({exc}); falling back to Supabase Storage.")
+                print(f"[db_sync] B2 upload failed ({exc}); falling back to Supabase Storage.")
 
         if not self.client:
-            return None
+            return {"b2_key": None, "b2_size_bytes": size_bytes, "storage_provider": "local", "video_url": None}
         try:
+            remote_name = p.name
             with open(p, "rb") as f:
                 self.client.storage.from_("chess-videos").upload(
                     remote_name,
                     f,
                     file_options={"content-type": "video/mp4", "upsert": "true"},
                 )
-            return self.client.storage.from_("chess-videos").get_public_url(remote_name)
+            url = self.client.storage.from_("chess-videos").get_public_url(remote_name)
+            return {
+                "b2_key": None,
+                "b2_size_bytes": size_bytes,
+                "storage_provider": "supabase",
+                "video_url": url,
+            }
         except Exception as exc:
-            print(f"[db_sync] storage upload failed: {exc}")
+            print(f"[db_sync] Supabase storage upload failed: {exc}")
+            return {"b2_key": None, "b2_size_bytes": size_bytes, "storage_provider": "local", "video_url": None}
+
+    @staticmethod
+    def generate_b2_presigned_url(b2_key: str, expires_in: int = 3600) -> str | None:
+        b2_client, bucket = _make_b2_client()
+        if not b2_client or not bucket or not b2_key:
+            return None
+        try:
+            return b2_client.generate_presigned_url(
+                "get_object",
+                Params={"Bucket": bucket, "Key": b2_key},
+                ExpiresIn=expires_in,
+            )
+        except Exception as exc:
+            print(f"[db_sync] B2 presign failed: {exc}")
             return None
 
-    def get_upload_requested_videos(self) -> list[dict[str, Any]]:
+    @staticmethod
+    def delete_b2_object(b2_key: str) -> bool:
+        b2_client, bucket = _make_b2_client()
+        if not b2_client or not bucket or not b2_key:
+            return False
+        try:
+            b2_client.delete_object(Bucket=bucket, Key=b2_key)
+            return True
+        except Exception as exc:
+            print(f"[db_sync] B2 delete failed: {exc}")
+            return False
+
+    def batch_insert_queued_games(self, rows: list[dict[str, Any]]) -> int:
+        if not self.client or not rows:
+            return 0
+        try:
+            # Upsert with ignore_duplicates so existing rendered/ready/published rows are untouched
+            res = (
+                self.client.table("videos")
+                .upsert(rows, on_conflict="game_id", ignore_duplicates=True)
+                .execute()
+            )
+            return len(res.data or [])
+        except Exception as exc:
+            print(f"[db_sync] batch_insert_queued_games failed: {exc}")
+            return 0
+
+    def get_queued_videos(self, limit: int = 5) -> list[dict[str, Any]]:
         if not self.client:
             return []
         try:
             res = (
                 self.client.table("videos")
                 .select("*")
-                .eq("upload_requested", True)
+                .eq("status", "queued")
+                .order("created_at", desc=True)
+                .limit(limit)
+                .execute()
+            )
+            return res.data or []
+        except Exception as exc:
+            print(f"[db_sync] get_queued_videos failed: {exc}")
+            return []
+
+    def claim_video_for_rendering(self, game_id: str) -> bool:
+        """Atomically transition queued -> rendering to prevent overlapping worker collisions."""
+        if not self.client:
+            return True
+        try:
+            res = (
+                self.client.table("videos")
+                .update({"status": "rendering", "updated_at": datetime.now(timezone.utc).isoformat()})
+                .eq("game_id", game_id)
+                .eq("status", "queued")
+                .execute()
+            )
+            return bool(res.data)
+        except Exception:
+            return False
+
+    def get_ready_videos(self, limit: int = 50) -> list[dict[str, Any]]:
+        if not self.client:
+            return []
+        try:
+            res = (
+                self.client.table("videos")
+                .select("*")
+                .in_("status", ["ready", "Rendered"])
+                .order("excitement_score", desc=True)
+                .limit(limit)
                 .execute()
             )
             return res.data or []
         except Exception:
             return []
+
+    def get_genre_weights(self) -> dict[str, float]:
+        """Compute average views per genre so scheduler boosts top-performing genres."""
+        if not self.client:
+            return {}
+        try:
+            res = (
+                self.client.table("videos")
+                .select("video_genre,views,engagement_rate")
+                .eq("status", "published")
+                .execute()
+            )
+            totals: dict[str, list[float]] = {}
+            for row in res.data or []:
+                g = row.get("video_genre") or "CHAOS_BLUNDER"
+                score = float(row.get("views") or 0) * (1.0 + float(row.get("engagement_rate") or 0))
+                totals.setdefault(g, []).append(score)
+            return {g: (sum(vals) / len(vals)) for g, vals in totals.items() if vals}
+        except Exception:
+            return {}
 
     def upsert_video(self, payload: dict[str, Any]) -> None:
         if not self.client:
@@ -120,11 +260,32 @@ class SupabaseSync:
             return {}
         try:
             res = self.client.table("settings").select("*").eq("id", 1).limit(1).execute()
-            rows = res.data or []
-            return rows[0] if rows else {}
-        except Exception as exc:
-            print(f"[db_sync] get_settings failed: {exc}")
+            return res.data[0] if res.data else {}
+        except Exception:
             return {}
+
+    def get_automation_settings(self) -> dict[str, Any]:
+        if not self.client:
+            return {}
+        try:
+            res = self.client.table("automation_settings").select("*").eq("id", 1).limit(1).execute()
+            return res.data[0] if res.data else {}
+        except Exception:
+            return {}
+
+    def update_worker_heartbeat(self, status_text: str) -> None:
+        if not self.client:
+            return
+        try:
+            self.client.table("automation_settings").update(
+                {
+                    "last_worker_heartbeat": datetime.now(timezone.utc).isoformat(),
+                    "last_worker_status": status_text,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            ).eq("id", 1).execute()
+        except Exception:
+            pass
 
     def clear_backlog_request(self) -> None:
         if not self.client:
@@ -133,8 +294,17 @@ class SupabaseSync:
             self.client.table("settings").update(
                 {"backlog_requested": False, "updated_at": datetime.now(timezone.utc).isoformat()}
             ).eq("id", 1).execute()
-        except Exception as exc:
-            print(f"[db_sync] clear_backlog_request failed: {exc}")
+        except Exception:
+            pass
+
+    def get_upload_requested_videos(self) -> list[dict[str, Any]]:
+        if not self.client:
+            return []
+        try:
+            res = self.client.table("videos").select("*").eq("upload_requested", True).execute()
+            return res.data or []
+        except Exception:
+            return []
 
     def list_uploaded_videos(self) -> list[dict[str, Any]]:
         if not self.client:
@@ -143,20 +313,32 @@ class SupabaseSync:
             res = (
                 self.client.table("videos")
                 .select("*")
-                .in_("status", ["Private/Draft", "Published"])
+                .in_("status", ["Private/Draft", "Published", "published"])
                 .execute()
             )
             return res.data or []
-        except Exception as exc:
-            print(f"[db_sync] list_uploaded_videos failed: {exc}")
+        except Exception:
             return []
 
-    def update_metrics(self, game_id: str, metrics: dict[str, Any]) -> None:
+    def update_metrics(self, game_id: str, video_uuid: str | None, metrics: dict[str, Any]) -> None:
         if not self.client:
             return
         try:
-            metrics["updated_at"] = datetime.now(timezone.utc).isoformat()
+            now_iso = datetime.now(timezone.utc).isoformat()
+            metrics["updated_at"] = now_iso
+            metrics["last_metrics_sync"] = now_iso
             self.client.table("videos").update(metrics).eq("game_id", game_id).execute()
+            if video_uuid:
+                self.client.table("video_metrics_history").insert(
+                    {
+                        "video_id": video_uuid,
+                        "views": metrics.get("views", 0),
+                        "likes": metrics.get("likes", 0),
+                        "comments": metrics.get("comments", 0),
+                        "shares": metrics.get("shares", 0),
+                        "engagement_rate": metrics.get("engagement_rate", 0.0),
+                    }
+                ).execute()
         except Exception as exc:
             print(f"[db_sync] update_metrics failed: {exc}")
 

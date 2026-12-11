@@ -17,6 +17,8 @@ from src.config import AppConfig, load_config
 from src.db_sync import SupabaseSync
 from src.fetcher import (
     AnonymizedGame,
+    _build_anonymized_game,
+    fetch_all_archive_games,
     fetch_backlog_games,
     fetch_chesscom_latest,
     fetch_gm_fallback_games,
@@ -27,6 +29,7 @@ from src.fetcher import (
 from src.metadata_gen import generate_metadata
 from src.notifier import send_render_notification
 from src.renderer import VideoRenderer
+from src.scheduler import process_due_schedules
 from src.state import StateManager
 from src.uploader import UploadResult, upload_video
 
@@ -70,12 +73,17 @@ def process_game(
     meta = generate_metadata(analysis.summary_json, groq_api_key=cfg.groq_api_key)
     print(f"[engine] Rendering {game.game_id} | Theme: {theme.name} | Title: {meta.title}")
 
-    # Broadcast "Rendering" status to Supabase so Dashboard UI shows live progress
+    # Broadcast "rendering" status to Supabase so Dashboard UI shows live progress
     db.upsert_video(
         {
             "game_id": game.game_id,
+            "pgn_hash": game.pgn_hash,
+            "pgn_text": game.pgn_text,
             "platform": game.platform,
             "opening_name": game.opening_name,
+            "eco_code": game.eco_code,
+            "video_genre": analysis.video_genre,
+            "excitement_score": analysis.excitement_score,
             "theme": theme.name,
             "title": meta.title,
             "description": meta.description,
@@ -85,7 +93,7 @@ def process_game(
             "roast_popup": meta.roast_popup,
             "engagement_question": meta.engagement_question,
             "user_won": game.user_won,
-            "status": "Rendering",
+            "status": "rendering",
         }
     )
 
@@ -136,15 +144,24 @@ def process_game(
     }
     json_path.write_text(json.dumps(json_payload, indent=2), encoding="utf-8")
 
-    # Upload MP4 to Supabase Storage so Dashboard UI can stream/preview it
-    video_url = db.upload_video_to_storage(mp4_path)
+    # Upload MP4 to Private Backblaze B2 (or Supabase fallback)
+    storage_info = db.upload_video_to_storage(mp4_path, game.game_id)
+    presigned_url = (
+        db.generate_b2_presigned_url(storage_info["b2_key"], expires_in=3600)
+        if storage_info.get("b2_key")
+        else storage_info.get("video_url")
+    )
 
     # Upload if allowed and within daily quota
-    upload_res = UploadResult(status="Rendered")
+    upload_res = UploadResult(status="ready")
     if not no_upload and state.can_upload_today(cfg.max_uploads_per_day):
-        upload_res = upload_video(mp4_path, meta, cfg)
+        upload_res = upload_video(mp4_path, meta, cfg, presigned_url=presigned_url)
         if upload_res.youtube_video_id or upload_res.instagram_media_id:
             state.increment_uploads_today()
+            if upload_res.status == "Published":
+                upload_res.status = "published"
+        else:
+            upload_res.status = "ready"
 
     count = state.increment_rendered()
     state.mark_processed(
@@ -161,8 +178,13 @@ def process_game(
     db.upsert_video(
         {
             "game_id": game.game_id,
+            "pgn_hash": game.pgn_hash,
+            "pgn_text": game.pgn_text,
             "platform": game.platform,
             "opening_name": game.opening_name,
+            "eco_code": game.eco_code,
+            "video_genre": analysis.video_genre,
+            "excitement_score": analysis.excitement_score,
             "theme": theme.name,
             "title": meta.title,
             "description": meta.description,
@@ -175,12 +197,15 @@ def process_game(
             "status": upload_res.status,
             "youtube_video_id": upload_res.youtube_video_id,
             "instagram_media_id": upload_res.instagram_media_id,
-            "video_url": video_url,
+            "video_url": storage_info.get("video_url"),
+            "b2_key": storage_info.get("b2_key"),
+            "b2_size_bytes": storage_info.get("b2_size_bytes", 0),
+            "storage_provider": storage_info.get("storage_provider", "b2"),
             "upload_requested": False,
             "generation_time_sec": generation_time_sec,
             "video_duration_sec": round(analysis.total_duration_sec, 2),
             "published_at": datetime.now(timezone.utc).isoformat()
-            if upload_res.status in {"Private/Draft", "Published"}
+            if upload_res.status in {"Private/Draft", "Published", "published"}
             else None,
         }
     )
@@ -282,6 +307,37 @@ def _process_requested_upload(
     print(f"[upload_queue] Processed {game_id} -> {upload_res.status}", flush=True)
 
 
+def ingest_archive_to_queue(cfg: AppConfig, db: SupabaseSync, max_lichess: int = 2000, max_chesscom_months: int = 36) -> int:
+    """Index up to 4,000+ historical games into Supabase with status='queued'."""
+    if not db.enabled:
+        return 0
+    games = fetch_all_archive_games(
+        cfg.lichess_username,
+        cfg.chesscom_username,
+        max_lichess=max_lichess,
+        max_chesscom_months=max_chesscom_months,
+    )
+    rows = [
+        {
+            "game_id": g.game_id,
+            "pgn_hash": g.pgn_hash,
+            "pgn_text": g.pgn_text,
+            "platform": g.platform,
+            "opening_name": g.opening_name,
+            "eco_code": g.eco_code,
+            "user_won": g.user_won,
+            "title": f"{g.opening_name} ({g.format_pill}) #Shorts"[:55],
+            "status": "queued",
+        }
+        for g in games
+    ]
+    total_inserted = 0
+    for i in range(0, len(rows), 200):
+        total_inserted += db.batch_insert_queued_games(rows[i : i + 200])
+    print(f"[archive] Indexed {total_inserted} new games into Supabase queue.", flush=True)
+    return total_inserted
+
+
 def run_live_cycle(
     cfg: AppConfig,
     state: StateManager,
@@ -289,51 +345,88 @@ def run_live_cycle(
     no_upload: bool,
     no_notify: bool,
 ) -> int:
-    # Sync dynamic settings from Supabase dashboard if available
-    remote_settings = db.get_settings()
-    if remote_settings:
-        cfg.max_uploads_per_day = int(remote_settings.get("max_uploads_per_day", cfg.max_uploads_per_day))
-        cfg.min_eval_swing_to_render = int(remote_settings.get("min_eval_swing_to_render", cfg.min_eval_swing_to_render))
-        if remote_settings.get("backlog_requested"):
-            db.clear_backlog_request()
-            return run_backlog(
-                cfg, state, db, int(remote_settings.get("backlog_limit", 100)), no_upload, no_notify
+    db.update_worker_heartbeat("running")
+    try:
+        remote_settings = db.get_settings()
+        auto_cfg = db.get_automation_settings()
+        if remote_settings:
+            cfg.max_uploads_per_day = int(remote_settings.get("max_uploads_per_day", cfg.max_uploads_per_day))
+            cfg.min_eval_swing_to_render = int(remote_settings.get("min_eval_swing_to_render", cfg.min_eval_swing_to_render))
+            if remote_settings.get("backlog_requested"):
+                db.clear_backlog_request()
+                ingest_archive_to_queue(cfg, db)
+
+        # 1. Process any dashboard "Push" requests
+        if not no_upload:
+            for req_row in db.get_upload_requested_videos():
+                try:
+                    _process_requested_upload(req_row, cfg, state, db, no_notify)
+                except Exception as exc:
+                    print(f"[upload_queue] Failed {req_row.get('game_id')}: {exc}")
+
+        # 2. Check latest live/monthly games first so newly played games appear within minutes
+        is_seen = lambda gid: state.is_processed(gid) or db.is_processed(gid)
+        games = fetch_live_games(cfg.lichess_username, cfg.chesscom_username, is_seen)
+        rendered = 0
+        if games:
+            state.record_user_game_seen()
+            for g in games:
+                try:
+                    if process_game(g, cfg, state, db, no_upload=True, no_notify=no_notify):
+                        rendered += 1
+                except Exception as exc:
+                    print(f"[error] Failed {g.game_id}: {exc}")
+
+        # 3. Pull up to render_batch_size queued games from the 4,000+ backlog
+        batch_size = int(auto_cfg.get("render_batch_size") or cfg.render_batch_size)
+        for q_row in db.get_queued_videos(limit=batch_size):
+            gid = q_row["game_id"]
+            if not db.claim_video_for_rendering(gid):
+                continue
+            pgn_text = q_row.get("pgn_text") or ""
+            if not pgn_text:
+                db.upsert_video({"game_id": gid, "status": "failed"})
+                continue
+            g_obj = _build_anonymized_game(
+                game_id=gid,
+                platform=q_row.get("platform", "lichess"),
+                pgn_text=pgn_text,
+                user_names=[cfg.lichess_username, cfg.chesscom_username],
+                opening_hint=q_row.get("opening_name", ""),
             )
-
-    # Process any dashboard "Push to YT & IG" requests
-    if not no_upload:
-        for req_row in db.get_upload_requested_videos():
+            if g_obj is None:
+                db.upsert_video({"game_id": gid, "status": "failed"})
+                continue
             try:
-                _process_requested_upload(req_row, cfg, state, db, no_notify)
-            except Exception as exc:
-                print(f"[upload_queue] Failed {req_row.get('game_id')}: {exc}")
-
-    is_seen = lambda gid: state.is_processed(gid) or db.is_processed(gid)
-    games = fetch_live_games(cfg.lichess_username, cfg.chesscom_username, is_seen)
-    rendered = 0
-    if games:
-        state.record_user_game_seen()
-        for g in games:
-            try:
-                if process_game(g, cfg, state, db, no_upload=no_upload, no_notify=no_notify):
+                if process_game(g_obj, cfg, state, db, no_upload=True, no_notify=no_notify):
                     rendered += 1
             except Exception as exc:
-                print(f"[error] Failed {g.game_id}: {exc}")
+                print(f"[batch] Failed {gid}: {exc}")
+                db.upsert_video({"game_id": gid, "status": "failed"})
+
+        # 4. Run deterministic 3-5 daily auto-scheduler
+        if not no_upload:
+            process_due_schedules(cfg, state, db, auto_cfg)
+
+        # 5. GM Fallback Feed if user hasn't played in 24h and queue is empty
+        if (
+            rendered == 0
+            and cfg.enable_gm_fallback
+            and state.hours_since_last_user_game() >= 24.0
+            and state.can_upload_today(cfg.max_uploads_per_day)
+        ):
+            try:
+                for g in fetch_gm_fallback_games("blitz", limit=3):
+                    if not is_seen(g.game_id):
+                        if process_game(g, cfg, state, db, no_upload=no_upload, no_notify=no_notify):
+                            rendered += 1
+                            break
+            except Exception as exc:
+                print(f"[gm_fallback] Warning: {exc}")
+
         return rendered
-
-    # Grandmaster Fallback Feed if user hasn't played in 24h
-    if cfg.enable_gm_fallback and state.hours_since_last_user_game() >= 24.0 and state.can_upload_today(cfg.max_uploads_per_day):
-        try:
-            gm_games = fetch_gm_fallback_games("blitz", limit=3)
-            for g in gm_games:
-                if not state.is_processed(g.game_id):
-                    if process_game(g, cfg, state, db, no_upload=no_upload, no_notify=no_notify):
-                        rendered += 1
-                        break
-        except Exception as exc:
-            print(f"[gm_fallback] Warning: {exc}")
-
-    return rendered
+    finally:
+        db.update_worker_heartbeat("idle")
 
 
 def run_test_latest(
@@ -397,7 +490,7 @@ def run_test_latest(
 def main() -> None:
     parser = argparse.ArgumentParser(description="ChessShortsEngine 24/7 Worker")
     parser.add_argument("--config", type=str, default=None)
-    parser.add_argument("--mode", choices=["live", "backlog"], default="live")
+    parser.add_argument("--mode", choices=["live", "backlog", "ingest-all"], default="live")
     parser.add_argument("--limit", type=int, default=100, help="Max games for backlog mode")
     parser.add_argument("--once", action="store_true", help="Run a single cycle and exit")
     parser.add_argument("--test-latest", action="store_true", help="Render 1 test video from existing games immediately")
@@ -417,6 +510,10 @@ def main() -> None:
     if args.pgn:
         g = load_pgn_file(args.pgn, cfg.lichess_username, cfg.chesscom_username)
         process_game(g, cfg, state, db, no_upload=args.no_upload, no_notify=args.no_notify)
+        return
+
+    if args.mode == "ingest-all":
+        ingest_archive_to_queue(cfg, db)
         return
 
     if args.mode == "backlog":
