@@ -25,6 +25,7 @@ MIGRATIONS = [
     "alter table public.videos add column if not exists video_duration_sec real;",
     "alter table public.videos add column if not exists video_url text;",
     "alter table public.videos add column if not exists upload_requested boolean not null default false;",
+    "alter table public.videos add column if not exists facebook_video_id text;",
 ]
 
 

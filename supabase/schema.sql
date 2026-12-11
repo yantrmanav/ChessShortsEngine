@@ -22,6 +22,7 @@ create table if not exists public.videos (
   status text not null default 'queued', -- 'queued', 'rendering', 'ready', 'scheduled', 'published', 'failed'
   youtube_video_id text,
   instagram_media_id text,
+  facebook_video_id text,
   video_url text,
   b2_key text,
   b2_size_bytes bigint not null default 0,

@@ -23,6 +23,7 @@ YOUTUBE_SCOPES = [
 class UploadResult:
     youtube_video_id: str | None = None
     instagram_media_id: str | None = None
+    facebook_video_id: str | None = None
     status: str = "Rendered"  # "Rendered", "Private/Draft", "Published"
 
 
@@ -227,6 +228,45 @@ def upload_to_instagram(
     return media_id
 
 
+def upload_to_facebook(
+    mp4_path: Path,
+    meta: ViralMetadata,
+    cfg: AppConfig,
+    presigned_url: str | None = None,
+) -> str | None:
+    """Publish Reel/Short video to Facebook Page (requires pages_manage_posts)."""
+    if not cfg.enable_facebook_upload or not cfg.fb_page_id or not cfg.fb_access_token:
+        return None
+
+    base_graph = "https://graph.facebook.com/v21.0"
+    if presigned_url:
+        resp = requests.post(
+            f"{base_graph}/{cfg.fb_page_id}/videos",
+            data={
+                "file_url": presigned_url,
+                "title": meta.title,
+                "description": meta.instagram_caption or meta.description,
+                "access_token": cfg.fb_access_token,
+            },
+            timeout=60,
+        )
+    else:
+        with open(mp4_path, "rb") as f:
+            resp = requests.post(
+                f"{base_graph}/{cfg.fb_page_id}/videos",
+                data={
+                    "title": meta.title,
+                    "description": meta.instagram_caption or meta.description,
+                    "access_token": cfg.fb_access_token,
+                },
+                files={"source": f},
+                timeout=120,
+            )
+    if not resp.ok:
+        raise RuntimeError(f"Facebook upload failed ({resp.status_code}): {resp.text}")
+    return resp.json().get("id")
+
+
 def upload_video(
     mp4_path: Path,
     meta: ViralMetadata,
@@ -235,6 +275,7 @@ def upload_video(
 ) -> UploadResult:
     yt_id: str | None = None
     ig_id: str | None = None
+    fb_id: str | None = None
 
     try:
         yt_id = upload_to_youtube(mp4_path, meta, cfg)
@@ -246,11 +287,21 @@ def upload_video(
     except Exception as exc:
         print(f"[uploader] Instagram upload skipped/failed: {exc}")
 
-    if (ig_id and cfg.enable_instagram_publish) or (yt_id and cfg.youtube_privacy == "public"):
+    try:
+        fb_id = upload_to_facebook(mp4_path, meta, cfg, presigned_url=presigned_url)
+    except Exception as exc:
+        print(f"[uploader] Facebook upload skipped/failed: {exc}")
+
+    if (ig_id and cfg.enable_instagram_publish) or (yt_id and cfg.youtube_privacy == "public") or fb_id:
         status = "Published"
     elif yt_id or ig_id:
         status = "Private/Draft"
     else:
         status = "Rendered"
 
-    return UploadResult(youtube_video_id=yt_id, instagram_media_id=ig_id, status=status)
+    return UploadResult(
+        youtube_video_id=yt_id,
+        instagram_media_id=ig_id,
+        facebook_video_id=fb_id,
+        status=status,
+    )

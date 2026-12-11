@@ -197,6 +197,7 @@ def process_game(
             "status": upload_res.status,
             "youtube_video_id": upload_res.youtube_video_id,
             "instagram_media_id": upload_res.instagram_media_id,
+            "facebook_video_id": upload_res.facebook_video_id,
             "video_url": storage_info.get("video_url"),
             "b2_key": storage_info.get("b2_key"),
             "b2_size_bytes": storage_info.get("b2_size_bytes", 0),
@@ -293,6 +294,7 @@ def _process_requested_upload(
             "game_id": game_id,
             "youtube_video_id": upload_res.youtube_video_id or row.get("youtube_video_id"),
             "instagram_media_id": upload_res.instagram_media_id or row.get("instagram_media_id"),
+            "facebook_video_id": upload_res.facebook_video_id or row.get("facebook_video_id"),
             "status": upload_res.status,
             "upload_requested": False,
             "published_at": datetime.now(timezone.utc).isoformat()

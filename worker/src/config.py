@@ -58,6 +58,7 @@ class AppConfig:
     enable_youtube_upload: bool = True
     enable_instagram_upload: bool = True
     enable_instagram_publish: bool = False
+    enable_facebook_upload: bool = True
     enable_voiceover: bool = True
     enable_gm_fallback: bool = True
     auto_delete_from_b2_after_publish: bool = False
@@ -74,6 +75,8 @@ class AppConfig:
     groq_api_key: str = ""
     ig_user_id: str = ""
     ig_access_token: str = ""
+    fb_page_id: str = ""
+    fb_access_token: str = ""
     supabase_url: str = ""
     supabase_service_role_key: str = ""
     root_dir: Path = ROOT_DIR
@@ -144,6 +147,7 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         enable_youtube_upload=bool(raw.get("enable_youtube_upload", True)),
         enable_instagram_upload=bool(raw.get("enable_instagram_upload", True)),
         enable_instagram_publish=bool(raw.get("enable_instagram_publish", False)),
+        enable_facebook_upload=bool(raw.get("enable_facebook_upload", True)),
         enable_voiceover=bool(raw.get("enable_voiceover", True)),
         enable_gm_fallback=bool(raw.get("enable_gm_fallback", True)),
         auto_delete_from_b2_after_publish=bool(raw.get("auto_delete_from_b2_after_publish", False)),
@@ -158,6 +162,8 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
         ig_user_id=os.getenv("IG_USER_ID", "").strip(),
         ig_access_token=os.getenv("IG_ACCESS_TOKEN", "").strip(),
+        fb_page_id=os.getenv("FB_PAGE_ID", "").strip() or "1613675895152191",
+        fb_access_token=(os.getenv("FB_ACCESS_TOKEN", "") or os.getenv("IG_ACCESS_TOKEN", "")).strip(),
         supabase_url=os.getenv("SUPABASE_URL", "").strip(),
         supabase_service_role_key=(
             os.getenv("SUPABASE_KEY", "").strip()

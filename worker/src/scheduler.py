@@ -210,7 +210,8 @@ def process_due_schedules(
             {
                 "youtube_video_id": up.youtube_video_id or video_row.get("youtube_video_id"),
                 "instagram_media_id": up.instagram_media_id or video_row.get("instagram_media_id"),
-                "status": "published" if (up.youtube_video_id or up.instagram_media_id) else video_row.get("status"),
+                "facebook_video_id": up.facebook_video_id or video_row.get("facebook_video_id"),
+                "status": "published" if (up.youtube_video_id or up.instagram_media_id or up.facebook_video_id) else video_row.get("status"),
                 "published_at": now_iso,
                 "updated_at": now_iso,
             }
