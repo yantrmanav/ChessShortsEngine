@@ -228,6 +228,23 @@ def upload_to_instagram(
     return media_id
 
 
+def _resolve_fb_page_token(page_id: str, token: str) -> str:
+    """If token is a User token, exchange it for the Page Access Token via /me/accounts."""
+    try:
+        r = requests.get(
+            "https://graph.facebook.com/v21.0/me/accounts",
+            params={"fields": "id,access_token", "access_token": token},
+            timeout=10,
+        )
+        if r.ok:
+            for page in r.json().get("data", []):
+                if str(page.get("id")) == str(page_id) and page.get("access_token"):
+                    return str(page["access_token"])
+    except Exception:
+        pass
+    return token
+
+
 def upload_to_facebook(
     mp4_path: Path,
     meta: ViralMetadata,
@@ -239,6 +256,7 @@ def upload_to_facebook(
         return None
 
     base_graph = "https://graph.facebook.com/v21.0"
+    page_token = _resolve_fb_page_token(cfg.fb_page_id, cfg.fb_access_token)
     if presigned_url:
         resp = requests.post(
             f"{base_graph}/{cfg.fb_page_id}/videos",
@@ -246,7 +264,7 @@ def upload_to_facebook(
                 "file_url": presigned_url,
                 "title": meta.title,
                 "description": meta.instagram_caption or meta.description,
-                "access_token": cfg.fb_access_token,
+                "access_token": page_token,
             },
             timeout=60,
         )
@@ -257,7 +275,7 @@ def upload_to_facebook(
                 data={
                     "title": meta.title,
                     "description": meta.instagram_caption or meta.description,
-                    "access_token": cfg.fb_access_token,
+                    "access_token": page_token,
                 },
                 files={"source": f},
                 timeout=120,
