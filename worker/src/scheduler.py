@@ -61,10 +61,10 @@ def ensure_todays_schedule(db: SupabaseSync, auto_cfg: dict[str, Any]) -> list[d
         .order("slot_index")
         .execute()
     ).data or []
-    min_up = max(1, int(auto_cfg.get("min_daily_uploads") or 24))
-    max_up = max(min_up, int(auto_cfg.get("max_daily_uploads") or 24))
-    start_hhmm = str(auto_cfg.get("active_window_start") or "00:00")
-    end_hhmm = str(auto_cfg.get("active_window_end") or "23:55")
+    min_up = max(1, int(auto_cfg.get("min_daily_uploads") or 4))
+    max_up = max(min_up, int(auto_cfg.get("max_daily_uploads") or 4))
+    start_hhmm = str(auto_cfg.get("active_window_start") or "08:30")
+    end_hhmm = str(auto_cfg.get("active_window_end") or "22:15")
 
     sh, sm = (int(x) for x in start_hhmm.split(":"))
     eh, em = (int(x) for x in end_hhmm.split(":"))
@@ -77,17 +77,26 @@ def ensure_todays_schedule(db: SupabaseSync, auto_cfg: dict[str, Any]) -> list[d
     if len(existing) >= target_n:
         return existing
 
-    # Evenly space target_n buckets across [start_min, end_min] with subtle jitter (never spams!)
-    window_span = max(target_n * 15, end_min - start_min)
-    bucket_size = window_span / target_n
-    jitter_max = max(0, int(bucket_size * 0.2))
-    chosen_mins: list[int] = []
-    for i in range(target_n):
-        center = start_min + int((i + 0.5) * bucket_size)
-        jitter = rng.randint(-jitter_max, jitter_max) if jitter_max > 0 else 0
-        slot_m = max(start_min, min(end_min, center + jitter))
-        chosen_mins.append(slot_m)
-    chosen_mins.sort()
+    # High-engagement YT Shorts & IG Reels peak windows (Morning, Lunch, Evening, Prime Night)
+    if target_n == 4:
+        peak_windows = [
+            (8 * 60 + 30, 9 * 60 + 30),    # 08:30 - 09:30 Morning commute
+            (12 * 60 + 30, 13 * 60 + 45),  # 12:30 - 13:45 Lunch break
+            (17 * 60 + 45, 19 * 60 + 0),   # 17:45 - 19:00 Evening rush
+            (20 * 60 + 45, 22 * 60 + 15),  # 20:45 - 22:15 Prime night scroll
+        ]
+        chosen_mins = [rng.randint(w_start, w_end) for w_start, w_end in peak_windows]
+    else:
+        window_span = max(target_n * 15, end_min - start_min)
+        bucket_size = window_span / target_n
+        jitter_max = max(0, int(bucket_size * 0.2))
+        chosen_mins = []
+        for i in range(target_n):
+            center = start_min + int((i + 0.5) * bucket_size)
+            jitter = rng.randint(-jitter_max, jitter_max) if jitter_max > 0 else 0
+            slot_m = max(start_min, min(end_min, center + jitter))
+            chosen_mins.append(slot_m)
+        chosen_mins.sort()
 
     ready_videos = db.get_ready_videos(limit=60)
     genre_weights = db.get_genre_weights()
