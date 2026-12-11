@@ -44,13 +44,43 @@ class SupabaseSync:
             return 0
 
     def upload_video_to_storage(self, mp4_path: Any) -> str | None:
+        """Upload MP4 to Cloudflare R2 (10GB free, ~1,250 videos) if configured, else Supabase Storage."""
+        import os
+        from pathlib import Path
+
+        p = Path(mp4_path)
+        remote_name = p.name
+
+        r2_endpoint = os.getenv("R2_ENDPOINT_URL", "").strip()
+        r2_key = os.getenv("R2_ACCESS_KEY_ID", "").strip()
+        r2_secret = os.getenv("R2_SECRET_ACCESS_KEY", "").strip()
+        r2_bucket = os.getenv("R2_BUCKET_NAME", "chess-videos").strip()
+        r2_public = os.getenv("R2_PUBLIC_URL", "").strip().rstrip("/")
+
+        if r2_endpoint and r2_key and r2_secret and r2_public:
+            try:
+                import boto3
+
+                s3 = boto3.client(
+                    "s3",
+                    endpoint_url=r2_endpoint,
+                    aws_access_key_id=r2_key,
+                    aws_secret_access_key=r2_secret,
+                    region_name="auto",
+                )
+                s3.upload_file(
+                    str(p),
+                    r2_bucket,
+                    remote_name,
+                    ExtraArgs={"ContentType": "video/mp4"},
+                )
+                return f"{r2_public}/{remote_name}"
+            except Exception as exc:
+                print(f"[db_sync] R2 upload failed ({exc}); falling back to Supabase Storage.")
+
         if not self.client:
             return None
         try:
-            from pathlib import Path
-
-            p = Path(mp4_path)
-            remote_name = p.name
             with open(p, "rb") as f:
                 self.client.storage.from_("chess-videos").upload(
                     remote_name,

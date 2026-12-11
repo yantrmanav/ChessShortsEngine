@@ -11,5 +11,6 @@ edge-tts>=7.0.0
 google-api-python-client>=2.150.0
 google-auth-oauthlib>=1.2.0
 supabase>=2.10.0
+boto3>=1.35.0
 winotify>=1.1.0; sys_platform == "win32"
 pytest>=8.0.0

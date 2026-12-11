@@ -586,13 +586,14 @@ class VideoRenderer:
 
                 if m.freeze_before_sec > 0:
                     freeze_frames = max(1, int(round(m.freeze_before_sec * fps)))
+                    freeze_label = analysis.midgame_quiz_banner or "SPOT THE WINNING MOVE!"
                     def _draw_freeze_overlay(pil_f: Image.Image) -> None:
                         fdraw = ImageDraw.Draw(pil_f, "RGBA")
-                        bw, bh = 580, 64
+                        bw, bh = 660, 64
                         bx = (self.cfg.width - bw) // 2
                         by = self.board_y + 24
                         fdraw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=32, fill=(15, 23, 42, 230), outline=(250, 204, 21, 255), width=3)
-                        fdraw.text((self.cfg.width // 2, by + bh // 2), "SPOT THE WINNING MOVE!", fill=(250, 204, 21, 255), font=self.font_puzzle, anchor="mm")
+                        fdraw.text((self.cfg.width // 2, by + bh // 2), freeze_label, fill=(250, 204, 21, 255), font=self.font_puzzle, anchor="mm")
                         if roast_popup:
                             rw, rh = 620, 64
                             rx = (self.cfg.width - rw) // 2

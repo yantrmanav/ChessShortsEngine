@@ -57,11 +57,13 @@ class GameAnalysis:
     game: AnonymizedGame
     moves: list[AnalyzedMove] = field(default_factory=list)
     result_banner: str = "GAME OVER"
-    end_hold_sec: float = 1.2
+    end_hold_sec: float = 1.5
     total_duration_sec: float = 0.0
     is_exciting: bool = True
     excitement_score: int = 0
     blunder_maker: str = "none"  # "user", "opponent", or "none"
+    video_genre: str = "CHAOS_BLUNDER"
+    midgame_quiz_banner: str = ""
     puzzle_timestamp_sec: float | None = None
     summary_json: dict[str, Any] = field(default_factory=dict)
 
@@ -126,7 +128,9 @@ def analyze_game(
         swing_250_count = 0
         chaos_active = False
         had_deficit = False
+        had_lead = False
         comeback = False
+        threw_win = False
         user_sign = 1 if game.user_color == "white" else -1
 
         for idx, move in enumerate(mainline_moves):
@@ -167,8 +171,12 @@ def analyze_game(
             user_eval = curr_eval * user_sign
             if user_eval <= -250:
                 had_deficit = True
+            if user_eval >= 250:
+                had_lead = True
             if had_deficit and game.user_won is True and user_eval >= 150:
                 comeback = True
+            if had_lead and game.user_won is False and user_eval <= -150:
+                threw_win = True
 
             classification = "normal"
             badge: str | None = None
@@ -281,9 +289,40 @@ def analyze_game(
     total_duration = t_acc + end_hold
 
     total_moves = analyzed_moves[-1].move_number if analyzed_moves else 0
+    is_stalemate = board.is_stalemate()
     is_fast_mate = result_banner == "CHECKMATE" and total_moves < 25
-    is_exciting = max_eval_swing >= min_eval_swing_to_render or is_fast_mate
-    excitement_score = max_eval_swing + (300 if is_fast_mate else 0) + (200 if comeback else 0)
+    is_exciting = max_eval_swing >= min_eval_swing_to_render or is_fast_mate or is_stalemate
+    excitement_score = max_eval_swing + (300 if is_fast_mate else 0) + (250 if is_stalemate else 0) + (200 if comeback else 0)
+
+    # Determine diverse viral video genre
+    midgame_quiz_banner = ""
+    if is_stalemate or (result_banner == "DRAW" and had_deficit):
+        video_genre = "STALEMATE_TRAP"
+    elif comeback:
+        video_genre = "COMEBACK"
+    elif threw_win and blunder_maker == "user":
+        video_genre = "THROW_ROAST"
+    elif (
+        len(analyzed_moves) >= 22
+        and abs(sum(ord(c) for c in game.game_id)) % 4 == 0
+    ):
+        # Mid-game Quiz: start from turning point & pause 2.5s for viewer analysis
+        turning_idx = max(
+            12,
+            min(
+                len(analyzed_moves) - 8,
+                max(range(len(analyzed_moves)), key=lambda i: analyzed_moves[i].eval_swing_cp),
+            ),
+        )
+        analyzed_moves = analyzed_moves[turning_idx:]
+        analyzed_moves[0].freeze_before_sec = 2.5
+        analyzed_moves[0].is_puzzle_hook = True
+        video_genre = "MIDGAME_QUIZ"
+        midgame_quiz_banner = "DID I WIN OR LOSE FROM HERE?"
+    elif result_banner == "CHECKMATE":
+        video_genre = "BRILLIANT_MATE"
+    else:
+        video_genre = "CHAOS_BLUNDER"
 
     summary_json = {
         "opening_name": game.opening_name,
@@ -294,6 +333,9 @@ def analyze_game(
         "blunder_maker": blunder_maker,
         "max_eval_swing_cp": max_eval_swing,
         "comeback": comeback,
+        "threw_win": threw_win,
+        "is_stalemate": is_stalemate,
+        "video_genre": video_genre,
         "result": result_banner,
         "user_won": game.user_won,
         "time_control": game.format_pill,
@@ -308,6 +350,8 @@ def analyze_game(
         is_exciting=is_exciting,
         excitement_score=excitement_score,
         blunder_maker=blunder_maker,
+        video_genre=video_genre,
+        midgame_quiz_banner=midgame_quiz_banner,
         puzzle_timestamp_sec=puzzle_timestamp_sec,
         summary_json=summary_json,
     )

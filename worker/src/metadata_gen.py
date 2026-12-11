@@ -71,7 +71,11 @@ def _format_title(raw: str) -> str:
 
 
 def _deterministic_fallback(summary: dict[str, Any]) -> ViralMetadata:
+    import random
+
     comeback = bool(summary.get("comeback"))
+    threw_win = bool(summary.get("threw_win"))
+    genre = str(summary.get("video_genre") or "CHAOS_BLUNDER")
     result = str(summary.get("result", "GAME OVER")).upper()
     blunder_move = int(summary.get("biggest_blunder_move") or 0)
     blunder_maker = str(summary.get("blunder_maker") or "none")
@@ -80,18 +84,48 @@ def _deterministic_fallback(summary: dict[str, Any]) -> ViralMetadata:
     opening = str(summary.get("opening_name") or "Chess")
     tc = str(summary.get("time_control") or "Blitz")
 
-    if comeback and result == "CHECKMATE":
-        hook = "Insane comeback checkmate!"
-        mood = "High-Tempo Phonk"
-    elif blunder_move > 0:
-        hook = f"Spot the move {blunder_move} blunder!"
+    if genre == "MIDGAME_QUIZ":
+        hook = random.choice([
+            "Did I WIN or LOSE from here?",
+            "Pause and guess who won this!",
+            "Can you read this crazy position?",
+        ])
         mood = "Tense Cinematic"
-    elif result == "CHECKMATE" and total_moves <= 15:
-        hook = f"Brutal {total_moves}-move checkmate!"
+    elif genre == "STALEMATE_TRAP":
+        hook = random.choice([
+            "The dirtiest stalemate trap ever!",
+            "How did this end in STALEMATE?!",
+            "Stolen draw from pure defeat!",
+        ])
+        mood = "Dark Lo-Fi"
+    elif genre == "COMEBACK" or (comeback and result == "CHECKMATE"):
+        hook = random.choice([
+            "Insane comeback from dead lost!",
+            "Why you NEVER resign in chess!",
+            "Down bad, then THIS happened!",
+        ])
+        mood = "High-Tempo Phonk"
+    elif genre == "THROW_ROAST" or threw_win:
+        hook = random.choice([
+            "How did I throw this winning game?!",
+            "Painful choke in a won position!",
+            "Up +6, then my brain left!",
+        ])
+        mood = "Dramatic Violin"
+    elif genre == "BRILLIANT_MATE" or (result == "CHECKMATE" and total_moves <= 20):
+        hook = random.choice([
+            f"Brutal {total_moves}-move checkmate!",
+            "99% miss this checkmate pattern!",
+            "Calculated like a Grandmaster!",
+        ])
         mood = "High-Tempo Phonk"
     else:
-        hook = f"Wild {tc} tactical battle"
-        mood = "Dark Lo-Fi"
+        hook = random.choice([
+            f"Move {blunder_move or 10} broke the eval bar!",
+            f"Wild {tc} tactical rollercoaster!",
+            "One single move flipped everything!",
+        ])
+        mood = "Tense Cinematic"
 
     if blunder_maker == "user" and user_won is False:
         roast = "MY BRAIN DISCONNECTED"
@@ -144,7 +178,13 @@ def generate_metadata(summary: dict[str, Any], groq_api_key: str = "") -> ViralM
 
         client = Groq(api_key=groq_api_key, timeout=15.0)
         completion = None
-        for model_name in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+        for model_name in (
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b",
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+        ):
             try:
                 completion = client.chat.completions.create(
                     model=model_name,
@@ -152,9 +192,8 @@ def generate_metadata(summary: dict[str, Any], groq_api_key: str = "") -> ViralM
                         {"role": "system", "content": SYSTEM_PROMPT},
                         {"role": "user", "content": json.dumps(summary)},
                     ],
-                    temperature=0.75,
-                    max_tokens=450,
-                    response_format={"type": "json_object"},
+                    temperature=0.85,
+                    max_tokens=1600,
                 )
                 break
             except Exception as model_exc:
@@ -164,7 +203,8 @@ def generate_metadata(summary: dict[str, Any], groq_api_key: str = "") -> ViralM
         if completion is None:
             raise RuntimeError("No accessible Groq model")
         raw = completion.choices[0].message.content or ""
-        data = json.loads(raw)
+        start_i, end_i = raw.find("{"), raw.rfind("}")
+        data = json.loads(raw[start_i : end_i + 1]) if (start_i != -1 and end_i != -1) else json.loads(raw)
 
         title = _format_title(str(data.get("title", "")))
         description = str(data.get("description", "")).strip()

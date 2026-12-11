@@ -3,7 +3,7 @@
 lichess_username: "saivamshi_02"
 chesscom_username: "sai2935"
 poll_interval_seconds: 60
-max_uploads_per_day: 3
+max_uploads_per_day: 12
 min_eval_swing_to_render: 150
 min_video_seconds: 18
 max_video_seconds: 40
