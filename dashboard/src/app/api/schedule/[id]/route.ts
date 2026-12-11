@@ -20,7 +20,7 @@ export async function PATCH(
     .from("daily_schedule")
     .update(updates)
     .eq("id", id)
-    .select("*, video:videos(id,game_id,title,video_genre,status,opening_name)")
+    .select("*, video:videos(id,game_id,title,video_genre,theme,status,opening_name)")
     .single();
 
   if (error) {

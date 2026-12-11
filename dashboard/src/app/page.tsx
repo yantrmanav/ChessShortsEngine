@@ -83,6 +83,7 @@ export default function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [genreFilter, setGenreFilter] = useState<string>("ALL");
+  const [themeFilter, setThemeFilter] = useState<string>("ALL");
   const [editingVideo, setEditingVideo] = useState<VideoRecord | null>(null);
   const [previewVideo, setPreviewVideo] = useState<VideoRecord | null>(null);
   const [previewSignedUrl, setPreviewSignedUrl] = useState<string | null>(null);
@@ -208,15 +209,16 @@ export default function DashboardPage() {
       const st = v.status.toLowerCase();
       const matchesStatus = statusFilter === "ALL" || st === statusFilter.toLowerCase();
       const matchesGenre = genreFilter === "ALL" || (v.video_genre || "CHAOS_BLUNDER") === genreFilter;
+      const matchesTheme = themeFilter === "ALL" || v.theme === themeFilter;
       const q = searchQuery.trim().toLowerCase();
       const matchesQuery =
         !q ||
         v.title.toLowerCase().includes(q) ||
         v.opening_name.toLowerCase().includes(q) ||
         v.game_id.toLowerCase().includes(q);
-      return matchesStatus && matchesGenre && matchesQuery;
+      return matchesStatus && matchesGenre && matchesTheme && matchesQuery;
     });
-  }, [videos, statusFilter, genreFilter, searchQuery]);
+  }, [videos, statusFilter, genreFilter, themeFilter, searchQuery]);
 
   const trendChartData = useMemo(() => {
     return [...videos]
@@ -595,14 +597,23 @@ export default function DashboardPage() {
               </p>
             ) : (
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3 lg:grid-cols-5">
-                {schedule.map((slot) => (
-                  <div key={slot.id} className="rounded-2xl bg-white/[0.03] p-4 ring-1 ring-white/10">
+                {schedule.map((slot) => {
+                  const slotTheme = slot.video?.theme;
+                  const borderAccent =
+                    slotTheme === "Emerald Obsidian"
+                      ? "border-t-2 border-t-emerald-400/80"
+                      : slotTheme === "Midnight Indigo"
+                      ? "border-t-2 border-t-blue-400/80"
+                      : "";
+                  return (
+                  <div key={slot.id} className={`rounded-2xl bg-white/[0.03] p-4 ring-1 ring-white/10 ${borderAccent}`}>
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-amber-300">Slot #{slot.slot_index}</span>
                       <StatusBadge status={slot.status} />
                     </div>
-                    <div className="mt-1 text-xs text-slate-400">
-                      {new Date(slot.scheduled_for).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-slate-400">
+                      <span>{new Date(slot.scheduled_for).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                      {slotTheme && <ThemeBadge theme={slotTheme} compact />}
                     </div>
                     <div className="mt-2 line-clamp-2 text-sm font-medium text-white">
                       {slot.video?.title || "Auto-assign next ready video"}
@@ -629,7 +640,8 @@ export default function DashboardPage() {
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -788,6 +800,15 @@ export default function DashboardPage() {
                   </option>
                 ))}
               </select>
+              <select
+                value={themeFilter}
+                onChange={(e) => setThemeFilter(e.target.value)}
+                className="rounded-xl bg-black/40 px-3 py-2 text-sm text-slate-200 ring-1 ring-white/10"
+              >
+                <option value="ALL">All Boards (Blue &amp; Green)</option>
+                <option value="Midnight Indigo">Blue Board (Midnight Indigo)</option>
+                <option value="Emerald Obsidian">Green Board (Emerald Obsidian)</option>
+              </select>
             </div>
 
             <button
@@ -828,8 +849,8 @@ export default function DashboardPage() {
                         </div>
                       </td>
                       <td className="px-5 py-4 text-slate-300">
-                        <div>{v.theme}</div>
-                        <div className="text-xs text-slate-500">
+                        <ThemeBadge theme={v.theme} />
+                        <div className="mt-1 text-xs text-slate-500">
                           {v.eco_code ? `${v.eco_code} • ` : ""}{v.opening_name}
                         </div>
                       </td>
@@ -1088,6 +1109,27 @@ function PipelinePill({ label, count, color, pulse = false }: { label: string; c
       {pulse && <span className="h-2 w-2 animate-ping rounded-full bg-amber-400" />}
       <span>{label}:</span>
       <span className="font-bold">{count}</span>
+    </span>
+  );
+}
+
+function ThemeBadge({ theme, compact = false }: { theme: string; compact?: boolean }) {
+  const isGreen = theme === "Emerald Obsidian";
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 text-[11px] font-medium ring-1 ${
+        isGreen
+          ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+          : "bg-blue-500/15 text-blue-300 ring-blue-500/30"
+      }`}
+    >
+      <span className="grid h-3 w-3 grid-cols-2 overflow-hidden rounded-[2px] ring-1 ring-white/20">
+        <span className="bg-slate-200" />
+        <span className={isGreen ? "bg-[#2E6F40]" : "bg-[#3B5998]"} />
+        <span className={isGreen ? "bg-[#2E6F40]" : "bg-[#3B5998]"} />
+        <span className="bg-slate-200" />
+      </span>
+      {compact ? (isGreen ? "Green" : "Blue") : isGreen ? "Green Board" : "Blue Board"}
     </span>
   );
 }

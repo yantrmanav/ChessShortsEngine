@@ -32,7 +32,7 @@ export async function GET() {
     sb.from("automation_settings").select("*").eq("id", 1).single(),
     sb
       .from("daily_schedule")
-      .select("*, video:videos(id,game_id,title,video_genre,status,opening_name)")
+      .select("*, video:videos(id,game_id,title,video_genre,theme,status,opening_name)")
       .gte("schedule_date", today)
       .order("scheduled_for", { ascending: true })
       .limit(10),

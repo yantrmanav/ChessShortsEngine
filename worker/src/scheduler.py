@@ -22,10 +22,15 @@ def _pick_weighted_video(
     genre_weights: dict[str, float],
     used_ids: set[str],
     rng: random.Random,
+    preferred_theme: str | None = None,
 ) -> dict[str, Any] | None:
     pool = [v for v in ready_videos if v["id"] not in used_ids]
     if not pool:
         return None
+    if preferred_theme:
+        themed_pool = [v for v in pool if v.get("theme") == preferred_theme]
+        if themed_pool:
+            pool = themed_pool
     # 20% exploration, 80% genre-performance + excitement weighted
     if rng.random() < 0.20 or not genre_weights:
         return pool[0]
@@ -96,7 +101,10 @@ def ensure_todays_schedule(db: SupabaseSync, auto_cfg: dict[str, Any]) -> list[d
             continue
         slot_local = now_local.replace(hour=mins // 60, minute=mins % 60, second=0, microsecond=0)
         slot_utc = slot_local.astimezone(timezone.utc)
-        chosen_vid = _pick_weighted_video(ready_videos, genre_weights, used_ids, rng)
+        preferred_theme = "Midnight Indigo" if slot_index % 2 == 1 else "Emerald Obsidian"
+        chosen_vid = _pick_weighted_video(
+            ready_videos, genre_weights, used_ids, rng, preferred_theme=preferred_theme
+        )
         if chosen_vid:
             used_ids.add(chosen_vid["id"])
         rows_to_insert.append(

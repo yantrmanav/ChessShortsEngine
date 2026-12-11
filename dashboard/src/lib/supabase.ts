@@ -64,6 +64,7 @@ export interface ScheduleSlot {
     game_id: string;
     title: string;
     video_genre?: string;
+    theme?: string;
     status: string;
     opening_name?: string;
   } | null;
