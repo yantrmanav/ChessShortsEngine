@@ -14,9 +14,11 @@ export interface VideoRecord {
   roast_popup: string;
   engagement_question: string;
   user_won: boolean | null;
-  status: "Queued" | "Rendered" | "Private/Draft" | "Published" | "Failed";
+  status: "Queued" | "Rendering" | "Rendered" | "Private/Draft" | "Published" | "Failed";
   youtube_video_id: string | null;
   instagram_media_id: string | null;
+  video_url?: string | null;
+  upload_requested?: boolean;
   views: number;
   likes: number;
   shares: number;

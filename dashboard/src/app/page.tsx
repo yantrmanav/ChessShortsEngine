@@ -15,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Send,
   Settings2,
   Sparkles,
   Trash2,
@@ -55,6 +56,9 @@ export default function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [editingVideo, setEditingVideo] = useState<VideoRecord | null>(null);
+  const [previewVideo, setPreviewVideo] = useState<VideoRecord | null>(null);
+  const [pushingId, setPushingId] = useState<string | null>(null);
+  const [pushNotice, setPushNotice] = useState<string | null>(null);
   const [creatingOpen, setCreatingOpen] = useState(false);
   const [newGameForm, setNewGameForm] = useState({
     game_id: "",
@@ -86,6 +90,24 @@ export default function DashboardPage() {
   useEffect(() => {
     refreshData();
   }, [refreshData]);
+
+  const pipelineCounts = useMemo(() => {
+    return {
+      queued: videos.filter((v) => v.status === "Queued").length,
+      rendering: videos.filter((v) => v.status === "Rendering").length,
+      completed: videos.filter((v) => ["Rendered", "Private/Draft", "Published"].includes(v.status)).length,
+      draft: videos.filter((v) => v.status === "Private/Draft").length,
+      published: videos.filter((v) => v.status === "Published").length,
+    };
+  }, [videos]);
+
+  useEffect(() => {
+    if (pipelineCounts.rendering === 0 && pipelineCounts.queued === 0) return;
+    const id = setInterval(() => {
+      refreshData();
+    }, 8000);
+    return () => clearInterval(id);
+  }, [pipelineCounts.rendering, pipelineCounts.queued, refreshData]);
 
   const totals = useMemo(() => {
     const views = videos.reduce((acc, v) => acc + (v.views || 0), 0);
@@ -239,6 +261,25 @@ export default function DashboardPage() {
     }
   };
 
+  const handlePushToSocials = async (v: VideoRecord) => {
+    setPushingId(v.id);
+    try {
+      const res = await fetch(`/api/videos/${v.id}/publish`, { method: "POST" });
+      const json = await res.json();
+      if (res.ok) {
+        setPushNotice(
+          json.ig_draft_created
+            ? `Pushed "${v.title}" to Instagram Draft & queued for YouTube Private!`
+            : `Queued "${v.title}" for YouTube Private & Instagram Draft upload!`
+        );
+        setTimeout(() => setPushNotice(null), 4000);
+        await refreshData();
+      }
+    } finally {
+      setPushingId(null);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       {/* Frosted Glass Header */}
@@ -308,6 +349,27 @@ export default function DashboardPage() {
           </div>
         </div>
       </header>
+
+      {/* Live Pipeline Status Strip */}
+      <div className="glass-panel mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3.5 text-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <PipelinePill label="Queued" count={pipelineCounts.queued} color="text-slate-300 bg-white/5" />
+          <PipelinePill
+            label="Rendering"
+            count={pipelineCounts.rendering}
+            pulse={pipelineCounts.rendering > 0}
+            color={pipelineCounts.rendering > 0 ? "text-amber-300 bg-amber-500/15 ring-1 ring-amber-500/30" : "text-slate-300 bg-white/5"}
+          />
+          <PipelinePill label="Completed" count={pipelineCounts.completed} color="text-sky-300 bg-sky-500/15" />
+          <PipelinePill label="Private / Draft" count={pipelineCounts.draft} color="text-amber-300 bg-amber-500/15" />
+          <PipelinePill label="Published" count={pipelineCounts.published} color="text-emerald-300 bg-emerald-500/15" />
+        </div>
+        {pushNotice && (
+          <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-emerald-300 ring-1 ring-emerald-500/30">
+            {pushNotice}
+          </span>
+        )}
+      </div>
 
       {tab === "overview" ? (
         <div className="space-y-6">
@@ -551,6 +613,7 @@ export default function DashboardPage() {
                 className="rounded-xl bg-black/40 px-3 py-2 text-sm text-slate-200 ring-1 ring-white/10 focus:ring-indigo-500 focus:outline-none"
               >
                 <option value="ALL">All Statuses</option>
+                <option value="Rendering">Rendering</option>
                 <option value="Published">Published</option>
                 <option value="Private/Draft">Private/Draft</option>
                 <option value="Rendered">Rendered</option>
@@ -616,6 +679,23 @@ export default function DashboardPage() {
                       </td>
                       <td className="px-5 py-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          {v.video_url && (
+                            <button
+                              onClick={() => setPreviewVideo(v)}
+                              title="Watch Video"
+                              className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-300 ring-1 ring-sky-500/30 hover:bg-sky-500/25"
+                            >
+                              <Play className="h-3.5 w-3.5" /> Watch
+                            </button>
+                          )}
+                          <button
+                            disabled={pushingId === v.id}
+                            onClick={() => handlePushToSocials(v)}
+                            title="Push to YouTube (Private) & Instagram (Draft)"
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2.5 py-1.5 text-xs font-medium text-indigo-200 ring-1 ring-indigo-500/30 hover:bg-indigo-500/30 disabled:opacity-50"
+                          >
+                            <Send className="h-3.5 w-3.5" /> {pushingId === v.id ? "..." : "Push"}
+                          </button>
                           <button
                             onClick={() => handleCopy(v)}
                             title="Copy Caption & Tags"
@@ -657,6 +737,24 @@ export default function DashboardPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {previewVideo && previewVideo.video_url && (
+        <Modal title={previewVideo.title} onClose={() => setPreviewVideo(null)}>
+          <div className="flex flex-col items-center gap-4">
+            <video
+              controls
+              autoPlay
+              playsInline
+              src={previewVideo.video_url}
+              className="max-h-[68vh] w-auto rounded-2xl border border-white/10 bg-black"
+            />
+            <div className="w-full rounded-xl bg-black/40 p-3 text-xs text-slate-300 ring-1 ring-white/10">
+              <div className="font-medium text-white">Instagram Caption</div>
+              <p className="mt-1 whitespace-pre-wrap text-slate-400">{previewVideo.instagram_caption}</p>
+            </div>
+          </div>
+        </Modal>
       )}
 
       {creatingOpen && (
@@ -863,11 +961,32 @@ function KpiCard({
   );
 }
 
+function PipelinePill({
+  label,
+  count,
+  color,
+  pulse = false,
+}: {
+  label: string;
+  count: number;
+  color: string;
+  pulse?: boolean;
+}) {
+  return (
+    <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1 font-medium ${color}`}>
+      {pulse && <span className="h-2 w-2 animate-ping rounded-full bg-amber-400" />}
+      <span>{label}:</span>
+      <span className="font-bold">{count}</span>
+    </span>
+  );
+}
+
 function StatusBadge({ status }: { status: VideoRecord["status"] }) {
   const styles: Record<VideoRecord["status"], string> = {
     Published: "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30",
     "Private/Draft": "bg-amber-500/15 text-amber-300 ring-amber-500/30",
     Rendered: "bg-sky-500/15 text-sky-300 ring-sky-500/30",
+    Rendering: "bg-amber-500/20 text-amber-200 ring-amber-400/40 animate-pulse",
     Queued: "bg-slate-500/15 text-slate-300 ring-slate-500/30",
     Failed: "bg-rose-500/15 text-rose-300 ring-rose-500/30",
   };

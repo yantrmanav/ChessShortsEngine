@@ -24,7 +24,9 @@ def main() -> None:
             cur.execute(
                 "alter table public.videos "
                 "add column if not exists generation_time_sec real, "
-                "add column if not exists video_duration_sec real;"
+                "add column if not exists video_duration_sec real, "
+                "add column if not exists video_url text, "
+                "add column if not exists upload_requested boolean not null default false;"
             )
             cur.execute(
                 "select tablename from pg_tables where schemaname = 'public' order by tablename;"

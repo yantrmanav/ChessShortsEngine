@@ -69,6 +69,25 @@ def process_game(
     meta = generate_metadata(analysis.summary_json, groq_api_key=cfg.groq_api_key)
     print(f"[engine] Rendering {game.game_id} | Theme: {theme.name} | Title: {meta.title}")
 
+    # Broadcast "Rendering" status to Supabase so Dashboard UI shows live progress
+    db.upsert_video(
+        {
+            "game_id": game.game_id,
+            "platform": game.platform,
+            "opening_name": game.opening_name,
+            "theme": theme.name,
+            "title": meta.title,
+            "description": meta.description,
+            "tags": meta.tags,
+            "instagram_caption": meta.instagram_caption,
+            "suggested_audio_mood": meta.suggested_audio_mood,
+            "roast_popup": meta.roast_popup,
+            "engagement_question": meta.engagement_question,
+            "user_won": game.user_won,
+            "status": "Rendering",
+        }
+    )
+
     out_dir = cfg.output_path
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = _safe_slug(game.game_id)
@@ -116,6 +135,9 @@ def process_game(
     }
     json_path.write_text(json.dumps(json_payload, indent=2), encoding="utf-8")
 
+    # Upload MP4 to Supabase Storage so Dashboard UI can stream/preview it
+    video_url = db.upload_video_to_storage(mp4_path)
+
     # Upload if allowed and within daily quota
     upload_res = UploadResult(status="Rendered")
     if not no_upload and state.can_upload_today(cfg.max_uploads_per_day):
@@ -152,6 +174,8 @@ def process_game(
             "status": upload_res.status,
             "youtube_video_id": upload_res.youtube_video_id,
             "instagram_media_id": upload_res.instagram_media_id,
+            "video_url": video_url,
+            "upload_requested": False,
             "generation_time_sec": generation_time_sec,
             "video_duration_sec": round(analysis.total_duration_sec, 2),
             "published_at": datetime.now(timezone.utc).isoformat()

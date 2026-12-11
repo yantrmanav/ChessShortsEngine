@@ -43,6 +43,39 @@ class SupabaseSync:
         except Exception:
             return 0
 
+    def upload_video_to_storage(self, mp4_path: Any) -> str | None:
+        if not self.client:
+            return None
+        try:
+            from pathlib import Path
+
+            p = Path(mp4_path)
+            remote_name = p.name
+            with open(p, "rb") as f:
+                self.client.storage.from_("chess-videos").upload(
+                    remote_name,
+                    f,
+                    file_options={"content-type": "video/mp4", "upsert": "true"},
+                )
+            return self.client.storage.from_("chess-videos").get_public_url(remote_name)
+        except Exception as exc:
+            print(f"[db_sync] storage upload failed: {exc}")
+            return None
+
+    def get_upload_requested_videos(self) -> list[dict[str, Any]]:
+        if not self.client:
+            return []
+        try:
+            res = (
+                self.client.table("videos")
+                .select("*")
+                .eq("upload_requested", True)
+                .execute()
+            )
+            return res.data or []
+        except Exception:
+            return []
+
     def upsert_video(self, payload: dict[str, Any]) -> None:
         if not self.client:
             return

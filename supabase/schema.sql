@@ -18,6 +18,8 @@ create table if not exists public.videos (
   status text not null default 'Rendered', -- 'Queued', 'Rendered', 'Private/Draft', 'Published', 'Failed'
   youtube_video_id text,
   instagram_media_id text,
+  video_url text,
+  upload_requested boolean not null default false,
   views bigint not null default 0,
   likes bigint not null default 0,
   shares bigint not null default 0,
