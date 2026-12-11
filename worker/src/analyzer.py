@@ -1,0 +1,347 @@
+"""Stockfish tactical analyzer, excitement filter, Chaos Eval Bar & pacing engine."""
+
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass, field
+from typing import Any
+
+import chess
+import chess.engine
+import chess.pgn
+
+from src.config import EngineConfig, VideoConfig
+from src.fetcher import AnonymizedGame
+
+
+MATE_SCORE_CP = 1500
+
+
+@dataclass
+class AnalyzedMove:
+    ply: int
+    move_number: int
+    is_white: bool
+    uci: str
+    san: str
+    from_square: int
+    to_square: int
+    piece_symbol: str
+    is_capture: bool
+    is_check: bool
+    is_castle: bool
+    is_promotion: bool
+    promotion_piece: str | None
+    fen_before: str
+    fen_after: str
+    eval_before_cp: int
+    eval_after_cp: int
+    cp_loss: int
+    eval_swing_cp: int
+    classification: str  # "normal", "capture", "check", "blunder", "great", "brilliant"
+    badge: str | None    # "??", "!", "!!", or None
+    best_move_uci: str | None
+    refutation_uci: str | None
+    duration_sec: float
+    freeze_before_sec: float = 0.0
+    is_puzzle_hook: bool = False
+    is_checkmate_approach: bool = False
+    screen_shake: bool = False
+    camera_zoom_peak: float = 1.0
+    tactical_arrow: tuple[int, int, str] | None = None
+    chaos_active: bool = False
+
+
+@dataclass
+class GameAnalysis:
+    game: AnonymizedGame
+    moves: list[AnalyzedMove] = field(default_factory=list)
+    result_banner: str = "GAME OVER"
+    end_hold_sec: float = 1.2
+    total_duration_sec: float = 0.0
+    is_exciting: bool = True
+    excitement_score: int = 0
+    blunder_maker: str = "none"  # "user", "opponent", or "none"
+    puzzle_timestamp_sec: float | None = None
+    summary_json: dict[str, Any] = field(default_factory=dict)
+
+
+def _score_to_cp(score: chess.engine.PovScore) -> int:
+    white_score = score.white()
+    if white_score.is_mate():
+        mate_in = white_score.mate()
+        return MATE_SCORE_CP if (mate_in is not None and mate_in > 0) else -MATE_SCORE_CP
+    cp = white_score.score(mate_score=MATE_SCORE_CP)
+    return int(max(-MATE_SCORE_CP, min(MATE_SCORE_CP, cp or 0)))
+
+
+def _determine_result_banner(board: chess.Board, game: AnonymizedGame) -> str:
+    if board.is_checkmate():
+        return "CHECKMATE"
+    if board.is_stalemate() or board.is_insufficient_material() or board.can_claim_draw():
+        return "DRAW"
+    term = (game.termination or "").lower()
+    if "time" in term:
+        return "TIMEOUT"
+    if game.result_raw == "1/2-1/2":
+        return "DRAW"
+    if "resign" in term or "normal" in term:
+        return "RESIGNATION"
+    return "GAME OVER"
+
+
+def analyze_game(
+    game: AnonymizedGame,
+    engine_cfg: EngineConfig,
+    video_cfg: VideoConfig,
+    stockfish_path: str,
+    min_eval_swing_to_render: int = 150,
+) -> GameAnalysis:
+    pgn_game = chess.pgn.read_game(io.StringIO(game.pgn_text))
+    if pgn_game is None:
+        raise ValueError("Invalid PGN provided to analyzer.")
+
+    board = pgn_game.board()
+    mainline_moves = list(pgn_game.mainline_moves())
+    if not mainline_moves:
+        raise ValueError("PGN contains no moves.")
+
+    analyzed_moves: list[AnalyzedMove] = []
+    limit = chess.engine.Limit(depth=min(12, engine_cfg.depth), time=0.03)
+
+    engine = chess.engine.SimpleEngine.popen_uci(stockfish_path)
+    try:
+        engine.configure({"Threads": engine_cfg.threads, "Hash": engine_cfg.hash_mb})
+
+        info_start = engine.analyse(board, limit)
+        prev_eval = _score_to_cp(info_start["score"])
+        prev_best_move: chess.Move | None = (
+            info_start["pv"][0] if info_start.get("pv") else None
+        )
+
+        biggest_blunder_move = 0
+        biggest_blunder_cp = 0
+        blunder_maker = "none"
+        max_eval_swing = 0
+        swing_250_count = 0
+        chaos_active = False
+        had_deficit = False
+        comeback = False
+        user_sign = 1 if game.user_color == "white" else -1
+
+        for idx, move in enumerate(mainline_moves):
+            ply = idx + 1
+            move_number = (idx // 2) + 1
+            is_white = board.turn == chess.WHITE
+            fen_before = board.fen()
+            san = board.san(move)
+            is_capture = board.is_capture(move)
+            is_castle = board.is_castling(move)
+            piece = board.piece_at(move.from_square)
+            piece_symbol = piece.symbol() if piece else "P"
+            is_promotion = move.promotion is not None
+            promo_piece = (
+                chess.piece_symbol(move.promotion).upper() if move.promotion else None
+            )
+
+            board.push(move)
+            fen_after = board.fen()
+            is_check = board.is_check()
+
+            info_after = engine.analyse(board, limit)
+            curr_eval = _score_to_cp(info_after["score"])
+            next_best_move: chess.Move | None = (
+                info_after["pv"][0] if info_after.get("pv") else None
+            )
+
+            cp_loss = max(0, prev_eval - curr_eval) if is_white else max(0, curr_eval - prev_eval)
+            eval_swing = abs(curr_eval - prev_eval)
+            if eval_swing > max_eval_swing:
+                max_eval_swing = eval_swing
+
+            if eval_swing > 250:
+                swing_250_count += 1
+                if swing_250_count >= 2:
+                    chaos_active = True
+
+            user_eval = curr_eval * user_sign
+            if user_eval <= -250:
+                had_deficit = True
+            if had_deficit and game.user_won is True and user_eval >= 150:
+                comeback = True
+
+            classification = "normal"
+            badge: str | None = None
+            duration = 0.28
+            screen_shake = False
+            zoom_peak = 1.0
+            tactical_arrow: tuple[int, int, str] | None = None
+
+            is_best = prev_best_move is not None and move == prev_best_move
+            was_sharp = abs(prev_eval) < 500
+            mover_is_user = (is_white and game.user_color == "white") or (
+                not is_white and game.user_color == "black"
+            )
+
+            if cp_loss > 200:
+                classification = "blunder"
+                badge = "??"
+                duration = 1.1
+                zoom_peak = 1.05
+                if cp_loss > biggest_blunder_cp:
+                    biggest_blunder_cp = cp_loss
+                    biggest_blunder_move = move_number
+                    blunder_maker = "user" if mover_is_user else "opponent"
+                if next_best_move is not None:
+                    tactical_arrow = (
+                        next_best_move.from_square,
+                        next_best_move.to_square,
+                        "red",
+                    )
+            elif is_best and was_sharp and (eval_swing >= 120 or is_check or board.is_checkmate()):
+                classification = "brilliant" if (is_capture and eval_swing >= 200) else "great"
+                badge = "!!" if classification == "brilliant" else "!"
+                duration = 1.1
+                zoom_peak = 1.05
+                tactical_arrow = (move.from_square, move.to_square, "green")
+            elif is_check or is_capture:
+                classification = "check" if is_check else "capture"
+                duration = 0.45
+                screen_shake = True
+            elif move_number <= 8:
+                duration = 0.18
+
+            analyzed_moves.append(
+                AnalyzedMove(
+                    ply=ply,
+                    move_number=move_number,
+                    is_white=is_white,
+                    uci=move.uci(),
+                    san=san,
+                    from_square=move.from_square,
+                    to_square=move.to_square,
+                    piece_symbol=piece_symbol,
+                    is_capture=is_capture,
+                    is_check=is_check,
+                    is_castle=is_castle,
+                    is_promotion=is_promotion,
+                    promotion_piece=promo_piece,
+                    fen_before=fen_before,
+                    fen_after=fen_after,
+                    eval_before_cp=prev_eval,
+                    eval_after_cp=curr_eval,
+                    cp_loss=cp_loss,
+                    eval_swing_cp=eval_swing,
+                    classification=classification,
+                    badge=badge,
+                    best_move_uci=prev_best_move.uci() if prev_best_move else None,
+                    refutation_uci=next_best_move.uci() if next_best_move else None,
+                    duration_sec=duration,
+                    screen_shake=screen_shake,
+                    camera_zoom_peak=zoom_peak,
+                    tactical_arrow=tactical_arrow,
+                    chaos_active=chaos_active,
+                )
+            )
+            prev_eval = curr_eval
+            prev_best_move = next_best_move
+    finally:
+        engine.quit()
+
+    # Freeze-Frame Puzzle Hook before highest-eval-swing winning move (! or !!)
+    winning_candidates = [m for m in analyzed_moves if m.classification in {"great", "brilliant"}]
+    if winning_candidates:
+        best_moment = max(winning_candidates, key=lambda m: m.eval_swing_cp)
+        best_moment.is_puzzle_hook = True
+        best_moment.freeze_before_sec = 1.2
+        best_moment.duration_sec = max(best_moment.duration_sec, 1.1)
+
+    result_banner = _determine_result_banner(board, game)
+    if board.is_checkmate() and analyzed_moves:
+        for m in analyzed_moves[-3:]:
+            m.is_checkmate_approach = True
+
+    end_hold = 1.5 if result_banner == "CHECKMATE" else 1.5
+    _fit_duration_budget(
+        analyzed_moves,
+        end_hold=end_hold,
+        min_dur=video_cfg.target_min_duration,
+        max_dur=video_cfg.target_max_duration,
+    )
+
+    # Compute exact timestamp of puzzle freeze-frame for TTS roast placement
+    puzzle_timestamp_sec: float | None = None
+    t_acc = 0.0
+    fps = video_cfg.fps
+    for m in analyzed_moves:
+        if m.freeze_before_sec > 0:
+            puzzle_timestamp_sec = t_acc
+            t_acc += max(1, int(round(m.freeze_before_sec * fps))) / fps
+        t_acc += max(2, int(round(m.duration_sec * fps))) / fps
+    total_duration = t_acc + end_hold
+
+    total_moves = analyzed_moves[-1].move_number if analyzed_moves else 0
+    is_fast_mate = result_banner == "CHECKMATE" and total_moves < 25
+    is_exciting = max_eval_swing >= min_eval_swing_to_render or is_fast_mate
+    excitement_score = max_eval_swing + (300 if is_fast_mate else 0) + (200 if comeback else 0)
+
+    summary_json = {
+        "opening_name": game.opening_name,
+        "total_moves": total_moves,
+        "total_plies": len(analyzed_moves),
+        "biggest_blunder_move": biggest_blunder_move,
+        "biggest_blunder_cp": biggest_blunder_cp,
+        "blunder_maker": blunder_maker,
+        "max_eval_swing_cp": max_eval_swing,
+        "comeback": comeback,
+        "result": result_banner,
+        "user_won": game.user_won,
+        "time_control": game.format_pill,
+    }
+
+    return GameAnalysis(
+        game=game,
+        moves=analyzed_moves,
+        result_banner=result_banner,
+        end_hold_sec=end_hold,
+        total_duration_sec=total_duration,
+        is_exciting=is_exciting,
+        excitement_score=excitement_score,
+        blunder_maker=blunder_maker,
+        puzzle_timestamp_sec=puzzle_timestamp_sec,
+        summary_json=summary_json,
+    )
+
+
+def _fit_duration_budget(
+    moves: list[AnalyzedMove],
+    end_hold: float,
+    min_dur: float,
+    max_dur: float,
+) -> None:
+    """Smart Duration Cap (18s-40s): reserve dramatic moments, clamp routine moves to [0.10, 0.30]."""
+    if not moves:
+        return
+    dramatic_types = {"blunder", "great", "brilliant"}
+    fixed_time = end_hold + sum(
+        m.freeze_before_sec + (m.duration_sec if m.classification in dramatic_types else 0.0)
+        for m in moves
+    )
+    routine_moves = [m for m in moves if m.classification not in dramatic_types]
+    if not routine_moves:
+        return
+
+    current_routine = sum(m.duration_sec for m in routine_moves)
+    total = fixed_time + current_routine
+
+    if total > max_dur:
+        remaining = max(0.10 * len(routine_moves), max_dur - fixed_time)
+        per_move = max(0.10, min(0.30, remaining / len(routine_moves)))
+        for m in routine_moves:
+            m.duration_sec = round(per_move, 3)
+    elif total < min_dur and len(moves) >= 10:
+        remaining = min_dur - fixed_time
+        per_move = max(0.10, min(0.30, remaining / len(routine_moves)))
+        for m in routine_moves:
+            if m.duration_sec < per_move:
+                m.duration_sec = round(per_move, 3)

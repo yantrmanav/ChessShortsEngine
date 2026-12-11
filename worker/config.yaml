@@ -1,0 +1,41 @@
+# ChessShortsEngine Production Configuration
+
+lichess_username: "saivamshi_02"
+chesscom_username: "sai2935"
+poll_interval_seconds: 60
+max_uploads_per_day: 3
+min_eval_swing_to_render: 150
+min_video_seconds: 18
+max_video_seconds: 40
+youtube_privacy: "private"
+enable_youtube_upload: true
+enable_instagram_upload: true
+enable_instagram_publish: false
+enable_voiceover: true
+enable_gm_fallback: true
+channel_handle: "@BlunderVault"
+
+engine:
+  stockfish_path: "stockfish"
+  depth: 15
+  threads: 2
+  hash_mb: 128
+
+paths:
+  state_file: "data/state.json"
+  output_dir: "output"
+  credentials_file: "credentials/client_secrets.json"
+  youtube_token_file: "credentials/youtube_token.json"
+
+video:
+  width: 1080
+  height: 1920
+  fps: 60
+  board_size: 960
+  eval_bar_width: 40
+  target_min_duration: 18.0
+  target_max_duration: 35.0
+  music_volume: 0.15
+
+notifications:
+  enabled: true

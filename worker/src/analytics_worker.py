@@ -1,0 +1,131 @@
+"""6-hour analytics collector & self-optimizing YouTube title refresher."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+import requests
+
+from src.config import AppConfig
+from src.db_sync import SupabaseSync
+from src.metadata_gen import refresh_title_with_groq
+from src.uploader import get_youtube_service
+
+
+def _fetch_youtube_stats(youtube: Any, video_id: str) -> dict[str, int]:
+    res = youtube.videos().list(part="statistics,snippet", id=video_id).execute()
+    items = res.get("items", [])
+    if not items:
+        return {}
+    stats = items[0].get("statistics", {})
+    return {
+        "views": int(stats.get("viewCount", 0)),
+        "likes": int(stats.get("likeCount", 0)),
+        "comments": int(stats.get("commentCount", 0)),
+    }
+
+
+def _fetch_instagram_stats(media_id: str, access_token: str) -> dict[str, int]:
+    url = f"https://graph.facebook.com/v21.0/{media_id}/insights"
+    resp = requests.get(
+        url,
+        params={"metric": "plays,likes,shares,comments", "access_token": access_token},
+        timeout=15,
+    )
+    if resp.status_code != 200:
+        return {}
+    out: dict[str, int] = {}
+    for item in resp.json().get("data", []):
+        name = item.get("name")
+        vals = item.get("values", [])
+        val = int(vals[0].get("value", 0)) if vals else 0
+        if name == "plays":
+            out["views"] = val
+        elif name in {"likes", "shares", "comments"}:
+            out[name] = val
+    return out
+
+
+def run_analytics_sync(cfg: AppConfig, db: SupabaseSync) -> None:
+    """Query YouTube & Instagram metrics, update Supabase, and refresh low-view titles."""
+    if not db.enabled:
+        return
+
+    videos = db.list_uploaded_videos()
+    if not videos:
+        return
+
+    youtube = None
+    if cfg.enable_youtube_upload and cfg.youtube_token_path.exists():
+        try:
+            youtube = get_youtube_service(cfg)
+        except Exception as exc:
+            print(f"[analytics] YouTube auth skipped: {exc}")
+
+    now = datetime.now(timezone.utc)
+    for row in videos:
+        yt_id = row.get("youtube_video_id")
+        ig_id = row.get("instagram_media_id")
+        total_views = 0
+        total_likes = 0
+        total_shares = 0
+        total_comments = 0
+
+        if youtube and yt_id:
+            try:
+                yt_stats = _fetch_youtube_stats(youtube, yt_id)
+                total_views += yt_stats.get("views", 0)
+                total_likes += yt_stats.get("likes", 0)
+                total_comments += yt_stats.get("comments", 0)
+            except Exception as exc:
+                print(f"[analytics] YT stats error for {yt_id}: {exc}")
+
+        if cfg.ig_access_token and ig_id:
+            try:
+                ig_stats = _fetch_instagram_stats(ig_id, cfg.ig_access_token)
+                total_views += ig_stats.get("views", 0)
+                total_likes += ig_stats.get("likes", 0)
+                total_shares += ig_stats.get("shares", 0)
+                total_comments += ig_stats.get("comments", 0)
+            except Exception as exc:
+                print(f"[analytics] IG stats error for {ig_id}: {exc}")
+
+        db.update_metrics(
+            row["game_id"],
+            {
+                "views": total_views,
+                "likes": total_likes,
+                "shares": total_shares,
+                "comments": total_comments,
+            },
+        )
+
+        # Self-Optimizing Title Refresher: <500 views after 12h on published YT Short
+        if (
+            youtube
+            and yt_id
+            and row.get("status") == "Published"
+            and not row.get("title_refreshed")
+            and total_views < 500
+            and row.get("published_at")
+        ):
+            try:
+                pub_dt = datetime.fromisoformat(row["published_at"].replace("Z", "+00:00"))
+                age_hours = (now - pub_dt).total_seconds() / 3600.0
+                if age_hours >= 12.0:
+                    new_title = refresh_title_with_groq(
+                        row["title"], row.get("opening_name", "Chess"), cfg.groq_api_key
+                    )
+                    yt_item = youtube.videos().list(part="snippet", id=yt_id).execute()["items"][0]
+                    snippet = yt_item["snippet"]
+                    snippet["title"] = new_title
+                    youtube.videos().update(
+                        part="snippet", body={"id": yt_id, "snippet": snippet}
+                    ).execute()
+                    db.log_title_refresh(
+                        row["id"], yt_id, row["title"], new_title, total_views
+                    )
+                    print(f"[analytics] Refreshed title for {yt_id}: {new_title}")
+            except Exception as exc:
+                print(f"[analytics] Title refresh failed for {yt_id}: {exc}")

@@ -1,0 +1,16 @@
+.env
+.env.local
+**/.env
+**/.env.local
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.hypothesis/
+node_modules/
+.next/
+worker/output/*.mp4
+worker/output/*.json
+worker/output/*.wav
+worker/data/
+worker/bin/
+worker/credentials/
