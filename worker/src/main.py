@@ -8,6 +8,7 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from src.analytics_worker import run_analytics_sync
 from src.analyzer import GameAnalysis, analyze_game
@@ -227,6 +228,60 @@ def run_backlog(
     return rendered
 
 
+def _process_requested_upload(
+    row: dict[str, Any],
+    cfg: AppConfig,
+    state: StateManager,
+    db: SupabaseSync,
+    no_notify: bool,
+) -> None:
+    """Download MP4 from video_url if needed and upload to YouTube/Instagram."""
+    import requests as _req
+    from src.metadata_gen import ViralMetadata
+
+    game_id = row["game_id"]
+    mp4_path = cfg.output_path / f"{_safe_slug(game_id)}.mp4"
+    if not mp4_path.exists() and row.get("video_url"):
+        mp4_path.parent.mkdir(parents=True, exist_ok=True)
+        r = _req.get(row["video_url"], timeout=60)
+        r.raise_for_status()
+        mp4_path.write_bytes(r.content)
+
+    if not mp4_path.exists():
+        raise FileNotFoundError(f"No local MP4 or video_url for {game_id}")
+
+    meta = ViralMetadata(
+        title=row.get("title", "Chess Short #Shorts"),
+        description=row.get("description", ""),
+        tags=row.get("tags") or [],
+        instagram_caption=row.get("instagram_caption", ""),
+        suggested_audio_mood=row.get("suggested_audio_mood", "High-Tempo Phonk"),
+        roast_popup=row.get("roast_popup", ""),
+        voiceover_intro="",
+        voiceover_roast="",
+        engagement_question=row.get("engagement_question", ""),
+        source="db",
+    )
+    upload_res = upload_video(mp4_path, meta, cfg)
+    db.upsert_video(
+        {
+            "game_id": game_id,
+            "youtube_video_id": upload_res.youtube_video_id or row.get("youtube_video_id"),
+            "instagram_media_id": upload_res.instagram_media_id or row.get("instagram_media_id"),
+            "status": upload_res.status,
+            "upload_requested": False,
+            "published_at": datetime.now(timezone.utc).isoformat()
+            if upload_res.status in {"Private/Draft", "Published"}
+            else row.get("published_at"),
+        }
+    )
+    if upload_res.youtube_video_id or upload_res.instagram_media_id:
+        state.increment_uploads_today()
+        if cfg.notifications.enabled and not no_notify:
+            send_render_notification(mp4_path, meta.title, meta.suggested_audio_mood, upload_res.status)
+    print(f"[upload_queue] Processed {game_id} -> {upload_res.status}", flush=True)
+
+
 def run_live_cycle(
     cfg: AppConfig,
     state: StateManager,
@@ -244,6 +299,14 @@ def run_live_cycle(
             return run_backlog(
                 cfg, state, db, int(remote_settings.get("backlog_limit", 100)), no_upload, no_notify
             )
+
+    # Process any dashboard "Push to YT & IG" requests
+    if not no_upload:
+        for req_row in db.get_upload_requested_videos():
+            try:
+                _process_requested_upload(req_row, cfg, state, db, no_notify)
+            except Exception as exc:
+                print(f"[upload_queue] Failed {req_row.get('game_id')}: {exc}")
 
     is_seen = lambda gid: state.is_processed(gid) or db.is_processed(gid)
     games = fetch_live_games(cfg.lichess_username, cfg.chesscom_username, is_seen)

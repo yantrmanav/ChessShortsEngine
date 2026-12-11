@@ -32,6 +32,20 @@ jobs:
           pip install --no-cache-dir -r requirements.txt
           python setup_assets.py --skip-stockfish-download
 
+      - name: Restore YouTube OAuth credentials if configured
+        working-directory: worker
+        env:
+          YOUTUBE_CLIENT_SECRETS_JSON: ${{ secrets.YOUTUBE_CLIENT_SECRETS_JSON }}
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+        run: |
+          mkdir -p credentials
+          if [ -n "$YOUTUBE_CLIENT_SECRETS_JSON" ]; then
+            printf '%s' "$YOUTUBE_CLIENT_SECRETS_JSON" > credentials/client_secrets.json
+          fi
+          if [ -n "$YOUTUBE_TOKEN_JSON" ]; then
+            printf '%s' "$YOUTUBE_TOKEN_JSON" > credentials/youtube_token.json
+          fi
+
       - name: Run live poll, render & upload cycle
         working-directory: worker
         env:

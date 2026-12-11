@@ -53,6 +53,19 @@ export async function DELETE(
     return NextResponse.json({ error: "Supabase not configured" }, { status: 503 });
   }
   const { id } = await context.params;
+  const { data: existing } = await sb
+    .from("videos")
+    .select("game_id, video_url")
+    .eq("id", id)
+    .single();
+
+  if (existing?.video_url) {
+    const fileName = existing.video_url.split("/").pop();
+    if (fileName) {
+      await sb.storage.from("chess-videos").remove([fileName]);
+    }
+  }
+
   const { error } = await sb.from("videos").delete().eq("id", id);
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });

@@ -16,27 +16,35 @@ export async function POST(
   }
 
   let igContainerId: string | null = video.instagram_media_id || null;
-  const igUserId = process.env.IG_USER_ID || "";
-  const igToken = process.env.IG_ACCESS_TOKEN || "";
+  let igError: string | null = null;
+  const igUserId = (process.env.IG_USER_ID || "").trim();
+  const igToken = (process.env.IG_ACCESS_TOKEN || "").trim();
 
-  // If Instagram credentials & public video_url exist, create IG Reel draft container immediately
-  if (igUserId && igToken && video.video_url && !igContainerId) {
-    try {
-      const params = new URLSearchParams({
-        media_type: "REELS",
-        video_url: video.video_url,
-        caption: video.instagram_caption || video.title,
-        access_token: igToken,
-      });
-      const res = await fetch(`https://graph.facebook.com/v21.0/${igUserId}/media?${params.toString()}`, {
-        method: "POST",
-      });
-      if (res.ok) {
+  if (!igContainerId) {
+    if (!igUserId || !igToken) {
+      igError = "IG_USER_ID / IG_ACCESS_TOKEN not configured on dashboard; queued for worker.";
+    } else if (!video.video_url) {
+      igError = "Missing Supabase video_url; queued for worker.";
+    } else {
+      try {
+        const params = new URLSearchParams({
+          media_type: "REELS",
+          video_url: video.video_url,
+          caption: video.instagram_caption || video.title,
+          access_token: igToken,
+        });
+        const res = await fetch(`https://graph.facebook.com/v21.0/${igUserId}/media?${params.toString()}`, {
+          method: "POST",
+        });
         const json = await res.json();
-        igContainerId = json.id || null;
+        if (res.ok && json.id) {
+          igContainerId = json.id;
+        } else {
+          igError = json?.error?.message || `Instagram API error (${res.status})`;
+        }
+      } catch (err) {
+        igError = err instanceof Error ? err.message : "Instagram network error";
       }
-    } catch {
-      // Fall back to worker queue
     }
   }
 
@@ -60,6 +68,7 @@ export async function POST(
   return NextResponse.json({
     video: updated,
     ig_draft_created: Boolean(igContainerId),
+    ig_error: igError,
     queued_for_youtube: true,
   });
 }

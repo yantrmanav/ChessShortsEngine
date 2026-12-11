@@ -58,7 +58,8 @@ export default function DashboardPage() {
   const [editingVideo, setEditingVideo] = useState<VideoRecord | null>(null);
   const [previewVideo, setPreviewVideo] = useState<VideoRecord | null>(null);
   const [pushingId, setPushingId] = useState<string | null>(null);
-  const [pushNotice, setPushNotice] = useState<string | null>(null);
+  const [refreshingMetricId, setRefreshingMetricId] = useState<string | null>(null);
+  const [pushNotice, setPushNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [creatingOpen, setCreatingOpen] = useState(false);
   const [newGameForm, setNewGameForm] = useState({
     game_id: "",
@@ -267,16 +268,37 @@ export default function DashboardPage() {
       const res = await fetch(`/api/videos/${v.id}/publish`, { method: "POST" });
       const json = await res.json();
       if (res.ok) {
-        setPushNotice(
-          json.ig_draft_created
-            ? `Pushed "${v.title}" to Instagram Draft & queued for YouTube Private!`
-            : `Queued "${v.title}" for YouTube Private & Instagram Draft upload!`
-        );
-        setTimeout(() => setPushNotice(null), 4000);
+        if (json.ig_draft_created) {
+          setPushNotice({
+            text: `Pushed "${v.title}" to Instagram Draft & queued for YouTube Private!`,
+          });
+        } else {
+          setPushNotice({
+            text: `Queued for YouTube Private. IG note: ${json.ig_error || "queued for worker"}`,
+            isError: Boolean(json.ig_error),
+          });
+        }
+        setTimeout(() => setPushNotice(null), 6000);
         await refreshData();
+      } else {
+        setPushNotice({ text: json.error || "Push failed", isError: true });
+        setTimeout(() => setPushNotice(null), 6000);
       }
     } finally {
       setPushingId(null);
+    }
+  };
+
+  const handleRefreshMetrics = async (v: VideoRecord) => {
+    setRefreshingMetricId(v.id);
+    try {
+      const res = await fetch(`/api/videos/${v.id}/metrics`, { method: "POST" });
+      const json = await res.json();
+      setPushNotice({ text: json.note || "Metrics synced.", isError: !res.ok });
+      setTimeout(() => setPushNotice(null), 4000);
+      if (res.ok) await refreshData();
+    } finally {
+      setRefreshingMetricId(null);
     }
   };
 
@@ -363,10 +385,19 @@ export default function DashboardPage() {
           <PipelinePill label="Completed" count={pipelineCounts.completed} color="text-sky-300 bg-sky-500/15" />
           <PipelinePill label="Private / Draft" count={pipelineCounts.draft} color="text-amber-300 bg-amber-500/15" />
           <PipelinePill label="Published" count={pipelineCounts.published} color="text-emerald-300 bg-emerald-500/15" />
+          <span className="text-slate-400">
+            Free Storage: {videos.filter((v) => v.video_url).length} / ~120 videos (1 GB)
+          </span>
         </div>
         {pushNotice && (
-          <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-emerald-300 ring-1 ring-emerald-500/30">
-            {pushNotice}
+          <span
+            className={`rounded-full px-3 py-1 ring-1 ${
+              pushNotice.isError
+                ? "bg-amber-500/15 text-amber-200 ring-amber-500/30"
+                : "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+            }`}
+          >
+            {pushNotice.text}
           </span>
         )}
       </div>
@@ -697,6 +728,14 @@ export default function DashboardPage() {
                             <Send className="h-3.5 w-3.5" /> {pushingId === v.id ? "..." : "Push"}
                           </button>
                           <button
+                            disabled={refreshingMetricId === v.id}
+                            onClick={() => handleRefreshMetrics(v)}
+                            title="Refresh Reel / Short Metrics"
+                            className="inline-flex items-center rounded-lg bg-white/5 p-1.5 text-slate-200 ring-1 ring-white/10 hover:bg-white/10 disabled:opacity-50"
+                          >
+                            <Activity className={`h-3.5 w-3.5 ${refreshingMetricId === v.id ? "animate-spin text-sky-400" : ""}`} />
+                          </button>
+                          <button
                             onClick={() => handleCopy(v)}
                             title="Copy Caption & Tags"
                             className="inline-flex items-center gap-1 rounded-lg bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 ring-1 ring-white/10 hover:bg-white/10"
@@ -877,6 +916,16 @@ export default function DashboardPage() {
             </div>
           </form>
         </Modal>
+      )}
+
+      {pushNotice && (
+        <div
+          className={`glass-panel fixed right-5 bottom-5 z-50 max-w-md rounded-2xl px-4 py-3 text-xs font-medium shadow-2xl ${
+            pushNotice.isError ? "border-amber-500/40 text-amber-200" : "border-emerald-500/40 text-emerald-200"
+          }`}
+        >
+          {pushNotice.text}
+        </div>
       )}
     </div>
   );
