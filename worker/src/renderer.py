@@ -10,7 +10,7 @@ from typing import Any
 
 import chess
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from src.analyzer import AnalyzedMove, GameAnalysis
 from src.config import VideoConfig
@@ -35,10 +35,41 @@ def _hex_to_rgba(hex_color: str, alpha: float) -> tuple[int, int, int, int]:
 
 
 def _ease_in_out_cubic(t: float) -> float:
+    """cubic-bezier(0.22, 1, 0.36, 1)-inspired snappy spring-ease curve."""
     t = max(0.0, min(1.0, t))
-    if t < 0.5:
-        return 4.0 * t * t * t
-    return 1.0 - pow(-2.0 * t + 2.0, 3) / 2.0
+    # Approximate cubic-bezier(0.22, 1.0, 0.36, 1.0)
+    return 1.0 - pow(1.0 - t, 3.2)
+
+
+def _pop_spring(t: float) -> float:
+    """Pop-in spring scale: 0 -> 1.15 -> 1.0."""
+    t = max(0.0, min(1.0, t))
+    if t < 0.65:
+        return (t / 0.65) * 1.15
+    return 1.15 - 0.15 * ((t - 0.65) / 0.35)
+
+
+def _apply_25d_perspective(img: Image.Image, taper: float = 0.032) -> Image.Image:
+    """Apply subtle 2.5D trapezoidal perspective tilt without losing square clarity."""
+    w, h = img.size
+    dx = w * taper
+    # Map destination (w, h) back to source corners
+    coeffs = _find_perspective_coeffs(
+        [(dx, 0), (w - dx, 0), (w, h), (0, h)],
+        [(0, 0), (w, 0), (w, h), (0, h)],
+    )
+    return img.transform((w, h), Image.Transform.PERSPECTIVE, coeffs, Image.Resampling.BILINEAR)
+
+
+def _find_perspective_coeffs(dst_pts: list[tuple[float, float]], src_pts: list[tuple[float, float]]) -> list[float]:
+    matrix = []
+    for p1, p2 in zip(dst_pts, src_pts):
+        matrix.append([p1[0], p1[1], 1, 0, 0, 0, -p2[0] * p1[0], -p2[0] * p1[1]])
+        matrix.append([0, 0, 0, p1[0], p1[1], 1, -p2[1] * p1[0], -p2[1] * p1[1]])
+    A = np.array(matrix, dtype=np.float64)
+    B = np.array(src_pts, dtype=np.float64).reshape(8)
+    res = np.linalg.lstsq(A, B, rcond=None)[0]
+    return res.tolist()
 
 
 def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -89,6 +120,7 @@ class SpriteCache:
         self.assets_dir = assets_dir
         self.square_size = square_size
         self.pieces: dict[str, Image.Image] = {}
+        self.piece_shadows: dict[str, Image.Image] = {}
         self.mini_pieces: dict[str, Image.Image] = {}
         self.badges: dict[str, Image.Image] = {}
         self.mascot: Image.Image | None = None
@@ -100,11 +132,25 @@ class SpriteCache:
         for sym, fname in PIECE_TO_FILENAME.items():
             svg_path = self.assets_dir / "pieces" / f"{fname}.svg"
             if svg_path.exists():
-                self.pieces[sym] = _rasterize_svg(svg_path, piece_pad, piece_pad)
+                sp = _rasterize_svg(svg_path, piece_pad, piece_pad)
+                self.pieces[sym] = sp
+                # Pre-bake soft blurred drop shadow (blur=12px, opacity=0.35)
+                alpha = sp.getchannel("A")
+                shadow = Image.new("RGBA", sp.size, (0, 0, 0, 0))
+                shadow_fill = Image.new("RGBA", sp.size, (0, 0, 0, 90))
+                shadow.paste(shadow_fill, (0, 0), alpha)
+                self.piece_shadows[sym] = shadow.filter(ImageFilter.GaussianBlur(radius=6))
                 self.mini_pieces[sym] = _rasterize_svg(svg_path, mini_size, mini_size)
 
-        badge_map = {"!!": "brilliant", "!": "great", "??": "blunder"}
-        badge_size = int(self.square_size * 0.38)
+        badge_map = {
+            "!!": "brilliant",
+            "!": "great",
+            "?!": "inaccuracy",
+            "?": "mistake",
+            "??": "blunder",
+            "#": "checkmate",
+        }
+        badge_size = int(self.square_size * 0.40)
         for badge_key, bname in badge_map.items():
             svg_path = self.assets_dir / "badges" / f"{bname}.svg"
             if svg_path.exists():
@@ -264,17 +310,37 @@ class VideoRenderer:
             text_x += 54
         draw.text((text_x, bottom_y), analysis.game.bottom_player_label, fill=_hex_to_rgb(self.theme.text_primary), font=self.font_player, anchor="lm")
 
+        # Subtle 2.5D board lip / extruded bottom bevel in theme's dark frame color
+        dark_sq = _hex_to_rgb(self.theme.dark_square)
+        lip_rgb = (max(0, dark_sq[0] // 2), max(0, dark_sq[1] // 2), max(0, dark_sq[2] // 2))
+        draw.rectangle(
+            [self.board_x, self.board_y + self.cfg.board_size, self.board_x + self.cfg.board_size, self.board_y + self.cfg.board_size + 14],
+            fill=(*lip_rgb, 255),
+        )
+
         # Subtle channel watermark centered just below the board
         if self.channel_handle:
             draw.text(
-                (self.cfg.width // 2, self.board_y + self.cfg.board_size + 42),
+                (self.cfg.width // 2, self.board_y + self.cfg.board_size + 46),
                 self.channel_handle,
                 fill=_hex_to_rgba(self.theme.text_secondary, 0.45),
                 font=self.font_watermark,
                 anchor="mm",
             )
 
-        return canvas.convert("RGB")
+        rgb = canvas.convert("RGB")
+        if self.cfg.enable_film_grain_vignette:
+            arr = np.asarray(rgb, dtype=np.int16)
+            # 2.5% subtle film grain
+            rng = np.random.default_rng(7)
+            grain = rng.integers(-6, 7, size=(self.cfg.height, self.cfg.width, 1), dtype=np.int16)
+            # Soft outer radial vignette
+            yy, xx = np.ogrid[: self.cfg.height, : self.cfg.width]
+            dist = ((xx - self.cfg.width / 2) / (self.cfg.width * 0.65)) ** 2 + ((yy - self.cfg.height / 2) / (self.cfg.height * 0.6)) ** 2
+            vig = np.clip(1.0 - 0.22 * np.clip(dist - 0.45, 0.0, 1.0), 0.72, 1.0)[..., None]
+            arr = np.clip((arr * vig + grain), 0, 255).astype(np.uint8)
+            return Image.fromarray(arr, mode="RGB")
+        return rgb
 
     def _build_base_board(self) -> Image.Image:
         bsize = self.cfg.board_size
@@ -374,25 +440,55 @@ class VideoRenderer:
         board: chess.Board,
         flip_board: bool,
         highlight_squares: tuple[int, int] | None,
+        highlight_alpha_scale: float = 1.0,
         anim_move: AnalyzedMove | None = None,
         anim_progress: float = 1.0,
         tactical_arrow: tuple[int, int, str] | None = None,
-        badge_info: tuple[int, str] | None = None,
+        badge_info: tuple[int, str, float] | None = None,
         puzzle_pulse: float | None = None,
         puzzle_sq: int | None = None,
+        shockwave_progress: float | None = None,
+        shockwave_sq: int | None = None,
+        check_king_sq: int | None = None,
+        checker_sq: int | None = None,
+        telegraph_sq: int | None = None,
+        telegraph_pulse: float = 0.0,
         zoom: float = 1.0,
         zoom_center_sq: int | None = None,
+        perspective_taper: float = 0.0,
         checkmate_king_sq: int | None = None,
     ) -> Image.Image:
         board_img = base_board.copy()
-        if highlight_squares is not None or (puzzle_pulse is not None and puzzle_sq is not None):
+        needs_overlay = (
+            highlight_squares is not None
+            or (puzzle_pulse is not None and puzzle_sq is not None)
+            or (shockwave_progress is not None and shockwave_sq is not None)
+            or check_king_sq is not None
+            or (telegraph_sq is not None and telegraph_pulse > 0)
+        )
+        if needs_overlay:
             overlay = Image.new("RGBA", board_img.size, (0, 0, 0, 0))
             odraw = ImageDraw.Draw(overlay)
             if highlight_squares is not None:
-                hl_rgba = _hex_to_rgba(self.theme.highlight_hex, self.theme.highlight_alpha)
+                hl_rgba = _hex_to_rgba(self.theme.highlight_hex, self.theme.highlight_alpha * highlight_alpha_scale)
                 for sq in highlight_squares:
                     sx, sy = _square_to_board_xy(sq, flip_board, self.sq_size)
                     odraw.rectangle([sx, sy, sx + self.sq_size, sy + self.sq_size], fill=hl_rgba)
+
+            if check_king_sq is not None and self.cfg.enable_check_pin_telegraph:
+                kx, ky = _square_to_board_xy(check_king_sq, flip_board, self.sq_size)
+                odraw.ellipse(
+                    [kx + 4, ky + 4, kx + self.sq_size - 4, ky + self.sq_size - 4],
+                    fill=(239, 68, 68, 125),
+                    outline=(248, 113, 113, 235),
+                    width=5,
+                )
+
+            if telegraph_sq is not None and telegraph_pulse > 0 and self.cfg.enable_check_pin_telegraph:
+                tx, ty = _square_to_board_xy(telegraph_sq, flip_board, self.sq_size)
+                tcx, tcy = tx + self.sq_size / 2, ty + self.sq_size / 2
+                tr = self.sq_size * (0.44 + 0.06 * math.sin(telegraph_pulse * math.pi * 6))
+                odraw.ellipse([tcx - tr, tcy - tr, tcx + tr, tcy + tr], outline=(249, 115, 22, 215), width=5)
 
             if puzzle_pulse is not None and puzzle_sq is not None:
                 px, py = _square_to_board_xy(puzzle_sq, flip_board, self.sq_size)
@@ -400,6 +496,14 @@ class VideoRenderer:
                 radius = self.sq_size * (0.42 + 0.08 * math.sin(puzzle_pulse * math.pi * 4))
                 ring_alpha = int(160 + 90 * abs(math.sin(puzzle_pulse * math.pi * 4)))
                 odraw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius], outline=(250, 204, 21, ring_alpha), width=6)
+
+            if shockwave_progress is not None and shockwave_sq is not None and self.cfg.enable_shockwave_and_shake:
+                sx, sy = _square_to_board_xy(shockwave_sq, flip_board, self.sq_size)
+                scx, scy = sx + self.sq_size / 2, sy + self.sq_size / 2
+                scale_r = 0.4 + 0.9 * shockwave_progress
+                sr = self.sq_size * 0.5 * scale_r
+                s_alpha = int(220 * (1.0 - shockwave_progress))
+                odraw.ellipse([scx - sr, scy - sr, scx + sr, scy + sr], outline=(255, 255, 255, s_alpha), width=6)
 
             board_img.paste(overlay, (0, 0), overlay)
 
@@ -423,10 +527,33 @@ class VideoRenderer:
             fx, fy = _square_to_board_xy(anim_move.from_square, flip_board, self.sq_size)
             tx, ty = _square_to_board_xy(anim_move.to_square, flip_board, self.sq_size)
             cx, cy = fx + (tx - fx) * eased, fy + (ty - fy) * eased
+
+            lift_sin = math.sin(math.pi * anim_progress)
+            # Knight parabolic arc
+            if anim_move.piece_symbol.upper() == "N" and self.cfg.enable_piece_lift_shadow:
+                cy -= 28.0 * lift_sin
+
             sprite = self.sprites.pieces.get(anim_move.piece_symbol)
             if sprite:
-                offset = (self.sq_size - sprite.width) // 2
-                board_img.paste(sprite, (int(cx + offset), int(cy + offset)), sprite)
+                if self.cfg.enable_piece_lift_shadow:
+                    lift_scale = 1.0 + 0.14 * lift_sin
+                    shadow = self.sprites.piece_shadows.get(anim_move.piece_symbol)
+                    if shadow is not None:
+                        sh_off = (self.sq_size - shadow.width) // 2
+                        board_img.paste(shadow, (int(cx + sh_off), int(cy + sh_off + 6 + 8 * lift_sin)), shadow)
+                    new_w = max(1, int(round(sprite.width * lift_scale)))
+                    new_h = max(1, int(round(sprite.height * lift_scale)))
+                    lifted = sprite.resize((new_w, new_h), Image.Resampling.BILINEAR)
+                    offset = (self.sq_size - lifted.width) // 2
+                    board_img.paste(lifted, (int(cx + offset), int(cy + offset - 6 * lift_sin)), lifted)
+                else:
+                    offset = (self.sq_size - sprite.width) // 2
+                    board_img.paste(sprite, (int(cx + offset), int(cy + offset)), sprite)
+
+        if check_king_sq is not None and checker_sq is not None and self.cfg.enable_check_pin_telegraph:
+            chk_layer = Image.new("RGBA", board_img.size, (0, 0, 0, 0))
+            _draw_arrow(chk_layer, checker_sq, check_king_sq, "red", flip_board, self.sq_size)
+            board_img.paste(chk_layer, (0, 0), chk_layer)
 
         if tactical_arrow is not None:
             arrow_layer = Image.new("RGBA", board_img.size, (0, 0, 0, 0))
@@ -434,13 +561,17 @@ class VideoRenderer:
             board_img.paste(arrow_layer, (0, 0), arrow_layer)
 
         if badge_info is not None:
-            bsq, bkey = badge_info
+            bsq, bkey, b_prog = badge_info
             bsprite = self.sprites.badges.get(bkey)
             if bsprite:
+                pop = _pop_spring(b_prog)
+                bw = max(1, int(round(bsprite.width * pop)))
+                bh = max(1, int(round(bsprite.height * pop)))
+                scaled_b = bsprite.resize((bw, bh), Image.Resampling.BILINEAR)
                 bx, by = _square_to_board_xy(bsq, flip_board, self.sq_size)
-                pos_x = max(0, min(self.cfg.board_size - bsprite.width, int(bx + self.sq_size - bsprite.width * 0.85)))
-                pos_y = max(0, min(self.cfg.board_size - bsprite.height, int(by - bsprite.height * 0.15)))
-                board_img.paste(bsprite, (pos_x, pos_y), bsprite)
+                pos_x = max(0, min(self.cfg.board_size - bw, int(bx + self.sq_size - bw * 0.85)))
+                pos_y = max(0, min(self.cfg.board_size - bh, int(by - bh * 0.15)))
+                board_img.paste(scaled_b, (pos_x, pos_y), scaled_b)
 
         if checkmate_king_sq is not None:
             board_img = self._draw_checkmate_stamp(board_img, checkmate_king_sq, flip_board)
@@ -451,11 +582,20 @@ class VideoRenderer:
             if zoom_center_sq is not None:
                 zx, zy = _square_to_board_xy(zoom_center_sq, flip_board, self.sq_size)
                 cx, cy = zx + self.sq_size / 2, zy + self.sq_size / 2
+                # Snap gently toward active 4x4 quadrant center so viewers keep spatial orientation
+                if self.cfg.enable_smart_quadrant_zoom:
+                    qx = bsize * (0.28 if cx < bsize / 2 else 0.72)
+                    qy = bsize * (0.28 if cy < bsize / 2 else 0.72)
+                    cx = 0.55 * qx + 0.45 * cx
+                    cy = 0.55 * qy + 0.45 * cy
             else:
                 cx, cy = bsize / 2, bsize / 2
             left = max(0.0, min(bsize - crop_w, cx - crop_w / 2))
             top = max(0.0, min(bsize - crop_h, cy - crop_h / 2))
             board_img = board_img.crop((left, top, left + crop_w, top + crop_h)).resize((bsize, bsize), Image.Resampling.BILINEAR)
+
+        if perspective_taper > 0.002 and self.cfg.enable_25d_perspective:
+            board_img = _apply_25d_perspective(board_img, taper=perspective_taper)
 
         return board_img
 
@@ -629,33 +769,46 @@ class VideoRenderer:
 
                 for f in range(move_frames):
                     t = (f + 1) / move_frames
-                    interp_eval = int(m.eval_before_cp + (m.eval_after_cp - m.eval_before_cp) * _ease_in_out_cubic(t))
-                    curr_eval = interp_eval
+                    # Spring-damped eval bar interpolation
+                    target_eval = m.eval_before_cp + (m.eval_after_cp - m.eval_before_cp) * _ease_in_out_cubic(t)
+                    curr_eval = int(curr_eval + (target_eval - curr_eval) * 0.35)
+                    eval_flash = m.chaos_active or (m.eval_swing_cp >= 250 and t >= 0.4)
 
                     zoom, zoom_sq = 1.0, None
+                    persp = 0.0
                     if m.is_checkmate_approach:
-                        zoom = 1.0 + 0.12 * t
+                        zoom = 1.0 + 0.16 * t
                         zoom_sq = defending_king_sq
+                        persp = 0.025 * t
                     elif m.camera_zoom_peak > 1.0:
                         zoom = 1.0 + (m.camera_zoom_peak - 1.0) * math.sin(t * math.pi)
                         zoom_sq = m.to_square
+                        persp = 0.028 * math.sin(t * math.pi)
 
                     shake_dx, shake_dy = 0, 0
-                    if m.screen_shake and f >= move_frames - 3:
+                    if m.screen_shake and self.cfg.enable_shockwave_and_shake and f >= move_frames - 3:
                         s_idx = f - (move_frames - 3)
                         if 0 <= s_idx < len(shake_pattern):
                             shake_dx, shake_dy = shake_pattern[s_idx]
 
                     arrow = m.tactical_arrow if (m.tactical_arrow and t >= 0.45) else None
-                    badge = (m.to_square, m.badge) if (m.badge and t >= 0.65) else None
+                    badge = (m.to_square, m.badge, min(1.0, (t - 0.60) / 0.35)) if (m.badge and t >= 0.60) else None
+                    sw_prog = min(1.0, (t - 0.72) / 0.28) if (m.shockwave and t >= 0.72) else None
+                    chk_k = board_after.king(board_after.turn) if (m.is_check and t >= 0.65) else None
+                    chk_src = m.checker_square if (m.is_check and t >= 0.65) else None
+                    tele_p = t / 0.45 if (m.telegraph_square is not None and t < 0.45) else 0.0
 
                     b_img = self._render_board_frame(
                         base_board, board_before, flip, (m.from_square, m.to_square),
+                        highlight_alpha_scale=0.65 + 0.35 * t,
                         anim_move=m, anim_progress=t, tactical_arrow=arrow, badge_info=badge,
-                        zoom=zoom, zoom_center_sq=zoom_sq,
+                        shockwave_progress=sw_prog, shockwave_sq=m.to_square if sw_prog is not None else None,
+                        check_king_sq=chk_k, checker_sq=chk_src,
+                        telegraph_sq=m.telegraph_square, telegraph_pulse=tele_p,
+                        zoom=zoom, zoom_center_sq=zoom_sq, perspective_taper=persp,
                     )
                     ov = _draw_intro_hook_badge if elapsed_frames < intro_badge_frames else None
-                    compose_and_write(b_img, interp_eval, m.chaos_active, board_after, m.move_number, dx=shake_dx, dy=shake_dy, overlay_fn=ov)
+                    compose_and_write(b_img, curr_eval, eval_flash, board_after, m.move_number, dx=shake_dx, dy=shake_dy, overlay_fn=ov)
                     elapsed_frames += 1
 
                 prev_highlight = (m.from_square, m.to_square)

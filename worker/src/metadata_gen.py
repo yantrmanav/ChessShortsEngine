@@ -8,16 +8,16 @@ from typing import Any
 
 
 SYSTEM_PROMPT = """You are a viral short-form chess content strategist and meme-savvy chess commentator.
-Given a Stockfish game summary JSON (including blunder_maker and user_won), respond ONLY with valid JSON containing these exact keys:
-1. "title": High-curiosity hook (max 55 chars including " #Shorts" at the end).
-2. "description": 1-line game teaser + opening name + 6 targeted hashtags (#chess #chessedits #checkmate #chesspuzzle #blitzchess #shorts).
-3. "tags": List of exactly 15 high-volume YouTube SEO tags (strings).
-4. "instagram_caption": Punchy 2-line Reels caption with line breaks and 8 hashtags.
-5. "suggested_audio_mood": Short mood label (e.g. "High-Tempo Phonk" or "Tense Cinematic").
+Given a Stockfish game summary JSON (including video_archetype, tactical_motif, eco_code, opening_name, blunder_maker, and user_won), respond ONLY with valid JSON containing these exact keys:
+1. "title": Sharpest curiosity-gap, punishment, or challenge hook (MAX 55 chars INCLUDING " #Shorts" at the end). NEVER use generic templates like "Insane Chess Game #42".
+2. "description": 1-line game teaser mentioning the opening & tactical motif + 6 targeted hashtags.
+3. "tags": List of exactly 15 high-volume, rotating YouTube SEO tags tailored to the archetype & opening.
+4. "instagram_caption": Punchy 2-line Reels caption with line breaks and 8 rotating hashtags.
+5. "suggested_audio_mood": Short mood label (e.g. "High-Tempo Phonk", "Tense Suspense").
 6. "roast_popup": Savage, meme-style 3-5 word on-screen roast (self-roast if blunder_maker=="user" and user_won==false, else roast the opponent).
 7. "voiceover_intro": Punchy 1-sentence spoken hook for 0.2s.
-8. "voiceover_roast": Punchy 1-sentence spoken roast for the blunder freeze-frame.
-9. "engagement_question": Controversial/tactical question about the blunder move to pin in the comments.
+8. "voiceover_roast": Punchy 1-sentence spoken roast for the turning point.
+9. "engagement_question": Specific pinned-comment question referencing the move/motif (e.g. "Did you spot move 14 before the eval bar flipped?").
 
 Keep players 100% anonymous. Never invent usernames."""
 
@@ -168,11 +168,38 @@ def _deterministic_fallback(summary: dict[str, Any]) -> ViralMetadata:
             "Calculated like a Grandmaster!",
         ])
         mood = "High-Tempo Phonk"
+    archetype = str(summary.get("video_archetype") or "GREED_TRAP")
+    motif = str(summary.get("tactical_motif") or "tactical blunder")
+    eco = str(summary.get("eco_code") or "").strip()
+    eco_str = f"[{eco}] " if eco else ""
+
+    # 3 distinct title angles per archetype (under 55 chars with #Shorts)
+    if archetype == "GUESS_THE_MOVE":
+        hook = random.choice([
+            "Can You Spot the Mate in 3?",
+            "99% of Players Miss This Sacrifice",
+            f"Pause & Find This {motif.title()}!",
+        ])
+        mood = "Tense Suspense"
+    elif archetype == "SPEEDRUN_MATE":
+        hook = random.choice([
+            f"Checkmate in {total_moves} Moves!",
+            "The Move That Made Him Resign",
+            f"{opening} Trap Ended It Fast!",
+        ])
+        mood = "High-Tempo Phonk"
+    elif archetype == "CHAOS_COMEBACK":
+        hook = random.choice([
+            "Down -7.0, Then THIS Happened!",
+            "Why Grandmasters Never Resign",
+            "0 to 100 Eval Bar Rollercoaster!",
+        ])
+        mood = "High-Tempo Phonk"
     else:
         hook = random.choice([
-            f"Move {blunder_move or 10} broke the eval bar!",
-            f"Wild {tc} tactical rollercoaster!",
-            "One single move flipped everything!",
+            "Bro Thought He Won a Free Queen...",
+            "1 Mistake Destroyed His Board",
+            "Why GMs NEVER Take This Pawn",
         ])
         mood = "Tense Cinematic"
 
@@ -186,28 +213,36 @@ def _deterministic_fallback(summary: dict[str, Any]) -> ViralMetadata:
         roast = "PURE TACTICAL CHAOS"
 
     q_move = blunder_move if blunder_move > 0 else max(1, total_moves // 2)
-    question = f"Did you spot the winning tactic around move {q_move}, or would you have missed it under time pressure?"
-    vo_intro = f"{hook} Watch this {opening} clash."
+    question = f"Did you spot move {q_move} ({motif}) before the eval bar flipped?"
+    vo_intro = f"{hook} Watch this {opening} {motif}."
     vo_roast = (
         "My brain completely disconnected right here."
         if (blunder_maker == "user" and user_won is False)
         else "And that right there is an absolute blunder."
     )
 
+    opening_tag = opening.lower().replace("'", "").replace("-", " ").strip()
+    motif_tag = motif.lower().strip()
+    rotating_tags = list(dict.fromkeys([
+        "chess", "chess shorts", "chesstactics", opening_tag, motif_tag,
+        "checkmate", "chesspuzzle", "blitzchess", "chessblunder", "chessmemes",
+        "stockfish", "chesscomeback", "chessstrategy", "speedchess", "shorts",
+    ]))[:15]
+
     title = _format_title(hook)
     description = (
-        f"Watch this wild {opening} finish!\n"
-        f"#chess #chessedits #checkmate #chesspuzzle #blitzchess #shorts"
+        f"{eco_str}{opening} ({total_moves} moves) — {motif} decides it all.\n"
+        f"#chess #chesstactics #{opening_tag.replace(' ', '')} #checkmate #chesspuzzle #shorts"
     )
     ig_caption = (
         f"{hook}\n"
-        f"Opening: {opening} • {tc}\n\n"
-        f"#chess #chessreels #checkmate #chesspuzzle #chesstactics #blitzchess #chessmemes #chesslife"
+        f"{eco_str}{opening} • {tc} • {motif.title()}\n\n"
+        f"#chess #chessreels #chesstactics #checkmate #chesspuzzle #blitzchess #chessmemes #chesslife"
     )
     return ViralMetadata(
         title=title,
         description=description,
-        tags=DEFAULT_TAGS[:15],
+        tags=rotating_tags,
         instagram_caption=ig_caption,
         suggested_audio_mood=mood,
         roast_popup=roast,

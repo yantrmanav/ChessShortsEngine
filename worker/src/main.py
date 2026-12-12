@@ -113,6 +113,7 @@ def process_game(
             enable_voiceover=cfg.enable_voiceover,
             hook_text=meta.voiceover_intro,
             roast_text=meta.voiceover_roast,
+            enable_4bus_mastering=cfg.audio.enable_4bus_mastering,
         )
         renderer = VideoRenderer(
             cfg.video,

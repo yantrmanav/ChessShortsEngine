@@ -39,8 +39,8 @@ class AnalyzedMove:
     eval_after_cp: int
     cp_loss: int
     eval_swing_cp: int
-    classification: str  # "normal", "capture", "check", "blunder", "great", "brilliant"
-    badge: str | None    # "??", "!", "!!", or None
+    classification: str  # "normal", "capture", "check", "inaccuracy", "mistake", "blunder", "great", "brilliant", "checkmate"
+    badge: str | None    # "??", "?", "?!", "!", "!!", "#", or None
     best_move_uci: str | None
     refutation_uci: str | None
     duration_sec: float
@@ -48,6 +48,10 @@ class AnalyzedMove:
     is_puzzle_hook: bool = False
     is_checkmate_approach: bool = False
     screen_shake: bool = False
+    shockwave: bool = False
+    is_long_slide: bool = False
+    checker_square: int | None = None
+    telegraph_square: int | None = None
     camera_zoom_peak: float = 1.0
     tactical_arrow: tuple[int, int, str] | None = None
     chaos_active: bool = False
@@ -64,6 +68,8 @@ class GameAnalysis:
     excitement_score: int = 0
     blunder_maker: str = "none"  # "user", "opponent", or "none"
     video_genre: str = "CHAOS_BLUNDER"
+    video_archetype: str = "GREED_TRAP"  # "GREED_TRAP", "GUESS_THE_MOVE", "CHAOS_COMEBACK", "SPEEDRUN_MATE"
+    tactical_motif: str = "tactical blunder"
     midgame_quiz_banner: str = ""
     puzzle_timestamp_sec: float | None = None
     summary_json: dict[str, Any] = field(default_factory=dict)
@@ -198,10 +204,21 @@ def analyze_game(
 
             classification = "normal"
             badge: str | None = None
-            duration = 0.28
+            duration = 0.22
             screen_shake = False
+            shockwave = is_capture
             zoom_peak = 1.0
             tactical_arrow: tuple[int, int, str] | None = None
+            telegraph_sq: int | None = None
+            checker_sq: int | None = None
+
+            df = abs(chess.square_file(move.to_square) - chess.square_file(move.from_square))
+            dr = abs(chess.square_rank(move.to_square) - chess.square_rank(move.from_square))
+            is_long_slide = piece_symbol.upper() in {"R", "B", "Q"} and max(df, dr) >= 4
+
+            if is_check:
+                checkers = board.checkers()
+                checker_sq = next(iter(checkers), move.to_square)
 
             is_best = prev_best_move is not None and move == prev_best_move
             was_sharp = abs(prev_eval) < 500
@@ -223,11 +240,18 @@ def analyze_game(
             if piece_count <= 14 and 40 <= user_eval <= 130 and game.user_won is True:
                 has_endgame_squeeze = True
 
-            if cp_loss > 200:
+            if board.is_checkmate():
+                classification = "checkmate"
+                badge = "#"
+                duration = 1.3
+                zoom_peak = 1.22
+                screen_shake = True
+            elif cp_loss > 200:
                 classification = "blunder"
                 badge = "??"
-                duration = 1.1
-                zoom_peak = 1.05
+                duration = 1.25
+                zoom_peak = 1.20
+                telegraph_sq = move.to_square
                 if cp_loss > biggest_blunder_cp:
                     biggest_blunder_cp = cp_loss
                     biggest_blunder_move = move_number
@@ -238,18 +262,28 @@ def analyze_game(
                         next_best_move.to_square,
                         "red",
                     )
-            elif is_best and was_sharp and (eval_swing >= 120 or is_check or board.is_checkmate()):
+            elif is_best and was_sharp and (eval_swing >= 120 or is_check):
                 classification = "brilliant" if (is_capture and eval_swing >= 200) else "great"
                 badge = "!!" if classification == "brilliant" else "!"
-                duration = 1.1
-                zoom_peak = 1.05
+                duration = 1.2
+                zoom_peak = 1.18
+                telegraph_sq = move.to_square
                 tactical_arrow = (move.from_square, move.to_square, "green")
+            elif 110 < cp_loss <= 200:
+                classification = "mistake"
+                badge = "?"
+                duration = 0.52
+                telegraph_sq = move.to_square
+            elif 65 <= cp_loss <= 110:
+                classification = "inaccuracy"
+                badge = "?!"
+                duration = 0.45
             elif is_check or is_capture:
                 classification = "check" if is_check else "capture"
-                duration = 0.45
+                duration = 0.48
                 screen_shake = True
             elif move_number <= 8:
-                duration = 0.18
+                duration = 0.17
 
             analyzed_moves.append(
                 AnalyzedMove(
@@ -278,6 +312,10 @@ def analyze_game(
                     refutation_uci=next_best_move.uci() if next_best_move else None,
                     duration_sec=duration,
                     screen_shake=screen_shake,
+                    shockwave=shockwave,
+                    is_long_slide=is_long_slide,
+                    checker_square=checker_sq,
+                    telegraph_square=telegraph_sq,
                     camera_zoom_peak=zoom_peak,
                     tactical_arrow=tactical_arrow,
                     chaos_active=chaos_active,
@@ -371,6 +409,51 @@ def analyze_game(
     else:
         video_genre = "CHAOS_BLUNDER"
 
+    # Select Storytelling Archetype (A: GREED_TRAP, B: GUESS_THE_MOVE, C: CHAOS_COMEBACK, D: SPEEDRUN_MATE)
+    winning_candidates = [m for m in analyzed_moves if m.classification in {"great", "brilliant"}]
+    if result_banner == "CHECKMATE" and total_moves < 15:
+        video_archetype = "SPEEDRUN_MATE"
+        for m in analyzed_moves:
+            if m.classification in {"normal", "capture", "check"}:
+                m.duration_sec = 0.22
+    elif swing_250_count >= 2 or comeback:
+        video_archetype = "CHAOS_COMEBACK"
+    elif winning_candidates:
+        video_archetype = "GUESS_THE_MOVE"
+        best_moment = max(winning_candidates, key=lambda m: m.eval_swing_cp)
+        best_moment.is_puzzle_hook = True
+        best_moment.freeze_before_sec = 3.0
+        best_moment.duration_sec = max(best_moment.duration_sec, 1.25)
+        side_label = "White" if best_moment.is_white else "Black"
+        midgame_quiz_banner = f"{side_label.upper()} TO MOVE & WIN — PAUSE!"
+    else:
+        video_archetype = "GREED_TRAP"
+        blunder_candidates = [m for m in analyzed_moves if m.classification == "blunder"]
+        if blunder_candidates:
+            worst = max(blunder_candidates, key=lambda m: m.cp_loss)
+            worst.is_puzzle_hook = True
+            worst.freeze_before_sec = 1.2
+            worst.duration_sec = max(worst.duration_sec, 1.25)
+
+    # Detect specific tactical motif for context-aware metadata
+    last_san = analyzed_moves[-1].san if analyzed_moves else ""
+    if board.is_checkmate() and "N" in last_san:
+        tactical_motif = "knight checkmate"
+    elif board.is_checkmate() and analyzed_moves and analyzed_moves[-1].to_square in range(0, 8) | set(range(56, 64)):
+        tactical_motif = "back-rank mate"
+    elif has_sacrifice_cascade:
+        tactical_motif = "piece sacrifice"
+    elif has_opening_trap:
+        tactical_motif = "opening trap"
+    elif has_endgame_squeeze:
+        tactical_motif = "endgame squeeze"
+    elif any("N" in m.piece_symbol.upper() and m.eval_swing_cp >= 250 for m in analyzed_moves):
+        tactical_motif = "knight fork"
+    elif is_stalemate:
+        tactical_motif = "stalemate swindle"
+    else:
+        tactical_motif = "tactical blunder"
+
     summary_json = {
         "opening_name": game.opening_name,
         "eco_code": game.eco_code,
@@ -384,6 +467,8 @@ def analyze_game(
         "threw_win": threw_win,
         "is_stalemate": is_stalemate,
         "video_genre": video_genre,
+        "video_archetype": video_archetype,
+        "tactical_motif": tactical_motif,
         "result": result_banner,
         "user_won": game.user_won,
         "time_control": game.format_pill,
@@ -399,6 +484,8 @@ def analyze_game(
         excitement_score=excitement_score,
         blunder_maker=blunder_maker,
         video_genre=video_genre,
+        video_archetype=video_archetype,
+        tactical_motif=tactical_motif,
         midgame_quiz_banner=midgame_quiz_banner,
         puzzle_timestamp_sec=puzzle_timestamp_sec,
         summary_json=summary_json,

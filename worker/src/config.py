@@ -40,6 +40,20 @@ class VideoConfig:
     target_min_duration: float = 18.0
     target_max_duration: float = 35.0
     music_volume: float = 0.15
+    enable_25d_perspective: bool = True
+    enable_piece_lift_shadow: bool = True
+    enable_shockwave_and_shake: bool = True
+    enable_check_pin_telegraph: bool = True
+    enable_film_grain_vignette: bool = True
+    enable_smart_quadrant_zoom: bool = True
+
+
+@dataclass
+class AudioConfig:
+    enable_round_robin_foley: bool = True
+    enable_4bus_mastering: bool = True
+    target_lufs: float = -14.0
+    true_peak_db: float = -1.0
 
 
 @dataclass
@@ -70,6 +84,7 @@ class AppConfig:
     engine: EngineConfig = field(default_factory=EngineConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     video: VideoConfig = field(default_factory=VideoConfig)
+    audio: AudioConfig = field(default_factory=AudioConfig)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
 
     groq_api_key: str = ""
@@ -158,6 +173,7 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         engine=_merge_dataclass(EngineConfig, raw.get("engine")),
         paths=_merge_dataclass(PathsConfig, raw.get("paths")),
         video=_merge_dataclass(VideoConfig, raw.get("video")),
+        audio=_merge_dataclass(AudioConfig, raw.get("audio")),
         notifications=_merge_dataclass(NotificationsConfig, raw.get("notifications")),
         groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
         ig_user_id=os.getenv("IG_USER_ID", "").strip(),
