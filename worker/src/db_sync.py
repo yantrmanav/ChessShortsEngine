@@ -210,6 +210,29 @@ class SupabaseSync:
         except Exception:
             return False
 
+    def recover_stale_rendering(self, stale_minutes: int = 20) -> int:
+        """Reset rows stuck in 'rendering' (e.g. after timeout/crash) back to 'queued'."""
+        if not self.client:
+            return 0
+        try:
+            from datetime import timedelta
+
+            cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
+            res = (
+                self.client.table("videos")
+                .update({"status": "queued", "updated_at": datetime.now(timezone.utc).isoformat()})
+                .eq("status", "rendering")
+                .lt("updated_at", cutoff)
+                .execute()
+            )
+            count = len(res.data or [])
+            if count:
+                print(f"[db_sync] Recovered {count} stale 'rendering' rows -> 'queued'.")
+            return count
+        except Exception as exc:
+            print(f"[db_sync] recover_stale_rendering failed: {exc}")
+            return 0
+
     def get_ready_videos(self, limit: int = 50) -> list[dict[str, Any]]:
         if not self.client:
             return []

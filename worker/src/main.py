@@ -63,6 +63,7 @@ def process_game(
     if not analysis.is_exciting:
         print(f"[filter] Skipping dull game {game.game_id} (max_swing={analysis.summary_json['max_eval_swing_cp']}cp)")
         state.mark_processed(game.game_id, {"skipped": True, "reason": "dull"})
+        db.upsert_video({"game_id": game.game_id, "status": "skipped"})
         return None
 
     if state.total_rendered_count == 0 and db.enabled:
@@ -349,7 +350,9 @@ def run_live_cycle(
     no_notify: bool,
 ) -> int:
     db.update_worker_heartbeat("running")
+    cycle_started = time.perf_counter()
     try:
+        db.recover_stale_rendering(stale_minutes=20)
         remote_settings = db.get_settings()
         auto_cfg = db.get_automation_settings()
         if remote_settings:
@@ -380,9 +383,12 @@ def run_live_cycle(
                 except Exception as exc:
                     print(f"[error] Failed {g.game_id}: {exc}")
 
-        # 3. Pull up to render_batch_size queued games from the 4,000+ backlog
+        # 3. Pull up to render_batch_size queued games from the 4,000+ backlog (330s soft budget)
         batch_size = int(auto_cfg.get("render_batch_size") or cfg.render_batch_size)
         for q_row in db.get_queued_videos(limit=batch_size):
+            if (time.perf_counter() - cycle_started) > 330.0:
+                print("[batch] Reached 330s soft time budget; remaining queued games stay queued for next run.")
+                break
             gid = q_row["game_id"]
             if not db.claim_video_for_rendering(gid):
                 continue

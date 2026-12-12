@@ -439,7 +439,7 @@ def analyze_game(
     last_san = analyzed_moves[-1].san if analyzed_moves else ""
     if board.is_checkmate() and "N" in last_san:
         tactical_motif = "knight checkmate"
-    elif board.is_checkmate() and analyzed_moves and analyzed_moves[-1].to_square in range(0, 8) | set(range(56, 64)):
+    elif board.is_checkmate() and analyzed_moves and analyzed_moves[-1].to_square in (set(range(0, 8)) | set(range(56, 64))):
         tactical_motif = "back-rank mate"
     elif has_sacrifice_cascade:
         tactical_motif = "piece sacrifice"

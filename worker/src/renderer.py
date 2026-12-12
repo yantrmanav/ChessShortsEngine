@@ -342,17 +342,26 @@ class VideoRenderer:
             return Image.fromarray(arr, mode="RGB")
         return rgb
 
-    def _build_base_board(self) -> Image.Image:
+    def _build_base_board(self, flip_board: bool = False) -> Image.Image:
         bsize = self.cfg.board_size
         board_img = Image.new("RGB", (bsize, bsize), (0, 0, 0))
         draw = ImageDraw.Draw(board_img)
         light_rgb = _hex_to_rgb(self.theme.light_square)
         dark_rgb = _hex_to_rgb(self.theme.dark_square)
+        coord_font = _load_font(18, bold=True)
+        files = "hgfedcba" if flip_board else "abcdefgh"
+        ranks = "12345678" if flip_board else "87654321"
         for row in range(8):
             for col in range(8):
-                color = light_rgb if (row + col) % 2 == 0 else dark_rgb
+                is_light = (row + col) % 2 == 0
+                color = light_rgb if is_light else dark_rgb
+                inv_color = dark_rgb if is_light else light_rgb
                 x0, y0 = col * self.sq_size, row * self.sq_size
                 draw.rectangle([x0, y0, x0 + self.sq_size, y0 + self.sq_size], fill=color)
+                if col == 0:
+                    draw.text((x0 + 5, y0 + 4), ranks[row], fill=inv_color, font=coord_font)
+                if row == 7:
+                    draw.text((x0 + self.sq_size - 15, y0 + self.sq_size - 22), files[col], fill=inv_color, font=coord_font)
         return board_img
 
     def _draw_eval_bar(self, canvas: Image.Image, eval_cp: int, flip_board: bool, chaos_active: bool) -> None:
@@ -380,6 +389,21 @@ class VideoRenderer:
             draw.rectangle([x0, y0, x1, y1], outline=(255, 42, 85, 255), width=4)
         else:
             draw.rectangle([x0, y0, x1, y1], outline=(100, 116, 139, 160), width=2)
+
+        # Crisp live numeric eval readout inside the eval bar
+        eval_val = eval_cp / 100.0
+        if abs(eval_cp) >= 9000:
+            eval_str = "M"
+        else:
+            eval_str = f"{abs(eval_val):.1f}" if abs(eval_val) < 10 else f"{int(abs(eval_val))}"
+        eval_font = _load_font(15, bold=True)
+        if eval_cp >= 0:
+            txt_y = y0 + 18 if flip_board else y1 - 18
+            txt_col = (15, 23, 42, 255)
+        else:
+            txt_y = y1 - 18 if flip_board else y0 + 18
+            txt_col = (248, 250, 252, 255)
+        draw.text(((x0 + x1) // 2, txt_y), eval_str, fill=txt_col, font=eval_font, anchor="mm")
 
     def _draw_bottom_hud(self, canvas: Image.Image, board: chess.Board, move_num: int, total_moves: int, flip_board: bool) -> None:
         draw = ImageDraw.Draw(canvas)
@@ -520,6 +544,11 @@ class VideoRenderer:
             if sprite:
                 sx, sy = _square_to_board_xy(sq, flip_board, self.sq_size)
                 offset = (self.sq_size - sprite.width) // 2
+                if self.cfg.enable_piece_lift_shadow:
+                    sh = self.sprites.piece_shadows.get(piece.symbol())
+                    if sh is not None:
+                        sh_off = (self.sq_size - sh.width) // 2
+                        board_img.paste(sh, (int(sx + sh_off), int(sy + sh_off + 4)), sh)
                 board_img.paste(sprite, (int(sx + offset), int(sy + offset)), sprite)
 
         if anim_move is not None and anim_progress < 1.0:
@@ -592,7 +621,7 @@ class VideoRenderer:
                 cx, cy = bsize / 2, bsize / 2
             left = max(0.0, min(bsize - crop_w, cx - crop_w / 2))
             top = max(0.0, min(bsize - crop_h, cy - crop_h / 2))
-            board_img = board_img.crop((left, top, left + crop_w, top + crop_h)).resize((bsize, bsize), Image.Resampling.BILINEAR)
+            board_img = board_img.crop((left, top, left + crop_w, top + crop_h)).resize((bsize, bsize), Image.Resampling.BICUBIC)
 
         if perspective_taper > 0.002 and self.cfg.enable_25d_perspective:
             board_img = _apply_25d_perspective(board_img, taper=perspective_taper)
@@ -609,7 +638,7 @@ class VideoRenderer:
     ) -> Path:
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
         static_bg = self._build_static_background(analysis, hook_title)
-        base_board = self._build_base_board()
+        base_board = self._build_base_board(flip_board=analysis.game.flip_board)
 
         fps = self.cfg.fps
         flip = analysis.game.flip_board

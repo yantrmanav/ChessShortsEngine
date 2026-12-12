@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-export async function POST() {
+async function dispatchWorkflow() {
   const pat = (process.env.GITHUB_PAT_KEY || process.env.GITHUB_TOKEN || "").trim();
   const repo = (process.env.GITHUB_REPO || "yantrmanav/ChessShortsEngine").trim();
   if (!pat) {
@@ -32,4 +32,12 @@ export async function POST() {
   }
 
   return NextResponse.json({ triggered: true, workflow: "chess_worker.yml" });
+}
+
+export async function POST() {
+  return dispatchWorkflow();
+}
+
+export async function GET() {
+  return dispatchWorkflow();
 }

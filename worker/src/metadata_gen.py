@@ -281,7 +281,8 @@ def generate_metadata(summary: dict[str, Any], groq_api_key: str = "") -> ViralM
                 )
                 break
             except Exception as model_exc:
-                if "model_not_found" in str(model_exc) or "404" in str(model_exc):
+                err_s = str(model_exc)
+                if any(tok in err_s for tok in ("model_not_found", "404", "429", "rate_limit_exceeded", "tokens")):
                     continue
                 raise
         if completion is None:
