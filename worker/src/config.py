@@ -88,6 +88,7 @@ class AppConfig:
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
 
     groq_api_key: str = ""
+    openrouter_api_key: str = ""
     ig_user_id: str = ""
     ig_access_token: str = ""
     fb_page_id: str = ""
@@ -175,7 +176,8 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         video=_merge_dataclass(VideoConfig, raw.get("video")),
         audio=_merge_dataclass(AudioConfig, raw.get("audio")),
         notifications=_merge_dataclass(NotificationsConfig, raw.get("notifications")),
-        groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
+        groq_api_key=(os.getenv("GROQ_API_KEY", "") or os.getenv("GROQ_API_KEYS", "")).strip(),
+        openrouter_api_key=(os.getenv("OPENROUTER_API_KEY", "") or os.getenv("OPENROUTER_API_KEYS", "")).strip(),
         ig_user_id=os.getenv("IG_USER_ID", "").strip(),
         ig_access_token=os.getenv("IG_ACCESS_TOKEN", "").strip(),
         fb_page_id=os.getenv("FB_PAGE_ID", "").strip() or "1613675895152191",

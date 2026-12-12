@@ -136,7 +136,10 @@ def run_analytics_sync(cfg: AppConfig, db: SupabaseSync) -> None:
                 age_hours = (now - pub_dt).total_seconds() / 3600.0
                 if age_hours >= 12.0:
                     new_title = refresh_title_with_groq(
-                        row["title"], row.get("opening_name", "Chess"), cfg.groq_api_key
+                        row["title"],
+                        row.get("opening_name", "Chess"),
+                        cfg.groq_api_key,
+                        cfg.openrouter_api_key,
                     )
                     yt_item = youtube.videos().list(part="snippet", id=yt_id).execute()["items"][0]
                     snippet = yt_item["snippet"]

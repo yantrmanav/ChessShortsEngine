@@ -253,103 +253,233 @@ def _deterministic_fallback(summary: dict[str, Any]) -> ViralMetadata:
     )
 
 
-def generate_metadata(summary: dict[str, Any], groq_api_key: str = "") -> ViralMetadata:
-    if not groq_api_key:
-        return _deterministic_fallback(summary)
+def _collect_api_keys(prefix: str, primary: str = "") -> list[str]:
+    """Collect one or many API keys from comma-separated or numbered env vars."""
+    import os
+    import re
 
-    try:
-        from groq import Groq
+    candidates: list[str] = []
+    for raw in [primary, os.getenv(prefix, ""), os.getenv(f"{prefix}S", "")]:
+        if raw:
+            candidates.extend(p.strip() for p in re.split(r"[,;\n]+", raw) if p.strip())
 
-        client = Groq(api_key=groq_api_key, timeout=15.0)
-        completion = None
-        for model_name in (
-            "openai/gpt-oss-120b",
-            "openai/gpt-oss-20b",
-            "qwen/qwen3.8-27b",
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-        ):
+    numbered = sorted(
+        (k for k in os.environ if re.fullmatch(rf"{re.escape(prefix)}_?\d+", k)),
+        key=lambda name: int(re.search(r"\d+$", name).group()),  # type: ignore[union-attr]
+    )
+    for env_name in numbered:
+        val = os.getenv(env_name, "").strip()
+        if val:
+            candidates.extend(p.strip() for p in re.split(r"[,;\n]+", val) if p.strip())
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for key in candidates:
+        if key not in seen:
+            seen.add(key)
+            unique.append(key)
+    return unique
+
+
+def _parse_json_response(raw: str) -> dict[str, Any]:
+    start_i, end_i = raw.find("{"), raw.rfind("}")
+    if start_i != -1 and end_i != -1:
+        return json.loads(raw[start_i : end_i + 1])
+    return json.loads(raw)
+
+
+def _call_groq_json(
+    keys: list[str],
+    models: tuple[str, ...],
+    system_prompt: str,
+    user_payload: dict[str, Any],
+    temperature: float = 0.85,
+    max_tokens: int = 1600,
+) -> tuple[dict[str, Any] | None, str]:
+    if not keys:
+        return None, ""
+    from groq import Groq
+
+    for idx, key in enumerate(keys):
+        client = Groq(api_key=key, timeout=15.0)
+        for model_name in models:
             try:
                 completion = client.chat.completions.create(
                     model=model_name,
                     messages=[
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": json.dumps(summary)},
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": json.dumps(user_payload)},
                     ],
-                    temperature=0.85,
-                    max_tokens=1600,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
                 )
-                break
-            except Exception as model_exc:
-                err_s = str(model_exc)
+                raw = completion.choices[0].message.content or ""
+                return _parse_json_response(raw), f"groq:{model_name}"
+            except Exception as exc:
+                err_s = str(exc)
+                if any(tok in err_s for tok in ("401", "invalid_api_key", "Invalid API Key")):
+                    print(f"[metadata_gen] Groq key #{idx + 1} invalid; trying next key.")
+                    break
                 if any(tok in err_s for tok in ("model_not_found", "404", "429", "rate_limit_exceeded", "tokens")):
                     continue
-                raise
-        if completion is None:
-            raise RuntimeError("No accessible Groq model")
-        raw = completion.choices[0].message.content or ""
-        start_i, end_i = raw.find("{"), raw.rfind("}")
-        data = json.loads(raw[start_i : end_i + 1]) if (start_i != -1 and end_i != -1) else json.loads(raw)
+                print(f"[metadata_gen] Groq error on {model_name} (key #{idx + 1}): {exc}")
+                continue
+    return None, ""
 
-        title = _format_title(str(data.get("title", "")))
-        description = str(data.get("description", "")).strip()
-        tags = [str(t).strip() for t in (data.get("tags") or DEFAULT_TAGS)][:15]
-        while len(tags) < 15:
-            tags.append(DEFAULT_TAGS[len(tags) % len(DEFAULT_TAGS)])
-        ig_caption = str(data.get("instagram_caption", "")).strip()
-        mood = str(data.get("suggested_audio_mood", "High-Tempo Phonk")).strip()
-        roast = _clamp_words(str(data.get("roast_popup", "PURE TACTICAL CHAOS")), 5)
-        vo_intro = str(data.get("voiceover_intro", title)).strip()
-        vo_roast = str(data.get("voiceover_roast", roast)).strip()
-        question = str(data.get("engagement_question", "Would you have found this move?")).strip()
 
-        if title and description and ig_caption:
-            return ViralMetadata(
-                title=title,
-                description=description,
-                tags=tags,
-                instagram_caption=ig_caption,
-                suggested_audio_mood=mood,
-                roast_popup=roast,
-                voiceover_intro=vo_intro,
-                voiceover_roast=vo_roast,
-                engagement_question=question,
-                source="groq",
+def _call_openrouter_json(
+    keys: list[str],
+    models: tuple[str, ...],
+    system_prompt: str,
+    user_payload: dict[str, Any],
+    temperature: float = 0.85,
+    max_tokens: int = 1600,
+) -> tuple[dict[str, Any] | None, str]:
+    if not keys:
+        return None, ""
+    import os
+    import requests
+
+    site_url = os.getenv("OPENROUTER_SITE_URL", "https://chessshortsengine.vercel.app").strip()
+    site_name = os.getenv("OPENROUTER_SITE_NAME", "ChessShortsEngine").strip()
+
+    for idx, key in enumerate(keys):
+        for model_name in models:
+            try:
+                resp = requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {key}",
+                        "HTTP-Referer": site_url,
+                        "X-Title": site_name,
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model_name,
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": json.dumps(user_payload)},
+                        ],
+                    },
+                    timeout=20,
+                )
+                if resp.status_code in (401, 403):
+                    print(f"[metadata_gen] OpenRouter key #{idx + 1} unauthorized ({resp.status_code}); trying next key.")
+                    break
+                if resp.status_code == 402:
+                    print(f"[metadata_gen] OpenRouter key #{idx + 1} insufficient credits on {model_name}; trying next.")
+                    continue
+                if resp.status_code in (404, 429) or resp.status_code >= 500:
+                    continue
+                resp.raise_for_status()
+                body = resp.json()
+                raw = body.get("choices", [{}])[0].get("message", {}).get("content", "")
+                if raw:
+                    return _parse_json_response(raw), f"openrouter:{model_name}"
+            except Exception as exc:
+                print(f"[metadata_gen] OpenRouter error on {model_name} (key #{idx + 1}): {exc}")
+                continue
+    return None, ""
+
+
+def generate_metadata(
+    summary: dict[str, Any],
+    groq_api_key: str = "",
+    openrouter_api_key: str = "",
+) -> ViralMetadata:
+    groq_keys = _collect_api_keys("GROQ_API_KEY", groq_api_key)
+    openrouter_keys = _collect_api_keys("OPENROUTER_API_KEY", openrouter_api_key)
+
+    groq_models = (
+        "openai/gpt-oss-120b",
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b",
+    )
+    openrouter_models = (
+        "openai/gpt-4o-mini",
+        "openai/gpt-4o",
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "google/gemini-2.0-flash-001",
+    )
+
+    try:
+        data, source = _call_groq_json(groq_keys, groq_models, SYSTEM_PROMPT, summary, temperature=0.85, max_tokens=1600)
+        if data is None and openrouter_keys:
+            print("[metadata_gen] Groq exhausted/unavailable; falling back to OpenRouter.")
+            data, source = _call_openrouter_json(
+                openrouter_keys, openrouter_models, SYSTEM_PROMPT, summary, temperature=0.85, max_tokens=1600
             )
+
+        if data:
+            title = _format_title(str(data.get("title", "")))
+            description = str(data.get("description", "")).strip()
+            tags = [str(t).strip() for t in (data.get("tags") or DEFAULT_TAGS)][:15]
+            while len(tags) < 15:
+                tags.append(DEFAULT_TAGS[len(tags) % len(DEFAULT_TAGS)])
+            ig_caption = str(data.get("instagram_caption", "")).strip()
+            mood = str(data.get("suggested_audio_mood", "High-Tempo Phonk")).strip()
+            roast = _clamp_words(str(data.get("roast_popup", "PURE TACTICAL CHAOS")), 5)
+            vo_intro = str(data.get("voiceover_intro", title)).strip()
+            vo_roast = str(data.get("voiceover_roast", roast)).strip()
+            question = str(data.get("engagement_question", "Would you have found this move?")).strip()
+
+            if title and description and ig_caption:
+                return ViralMetadata(
+                    title=title,
+                    description=description,
+                    tags=tags,
+                    instagram_caption=ig_caption,
+                    suggested_audio_mood=mood,
+                    roast_popup=roast,
+                    voiceover_intro=vo_intro,
+                    voiceover_roast=vo_roast,
+                    engagement_question=question,
+                    source=source or "groq",
+                )
     except Exception as exc:
-        print(f"[metadata_gen] Groq unavailable ({exc}); using deterministic fallback.")
+        print(f"[metadata_gen] AI metadata unavailable ({exc}); using deterministic fallback.")
 
     return _deterministic_fallback(summary)
 
 
-def refresh_title_with_groq(old_title: str, opening: str, groq_api_key: str = "") -> str:
+def refresh_title_with_groq(
+    old_title: str,
+    opening: str,
+    groq_api_key: str = "",
+    openrouter_api_key: str = "",
+) -> str:
     """Generate a higher-curiosity title for underperforming Shorts (<500 views after 12h)."""
-    if not groq_api_key:
-        return _format_title(f"99% miss this {opening} tactic")
-    try:
-        from groq import Groq
+    groq_keys = _collect_api_keys("GROQ_API_KEY", groq_api_key)
+    openrouter_keys = _collect_api_keys("OPENROUTER_API_KEY", openrouter_api_key)
+    sys_prompt = 'Return JSON {"title": "..."} with a higher-curiosity chess Shorts title (max 45 chars, no hashtags).'
+    payload = {"old_title": old_title, "opening": opening}
 
-        client = Groq(api_key=groq_api_key, timeout=12.0)
-        completion = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[
-                {
-                    "role": "system",
-                    "content": 'Return JSON {"title": "..."} with a higher-curiosity chess Shorts title (max 45 chars, no hashtags).',
-                },
-                {
-                    "role": "user",
-                    "content": json.dumps({"old_title": old_title, "opening": opening}),
-                },
-            ],
+    try:
+        data, _ = _call_groq_json(
+            groq_keys,
+            ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
+            sys_prompt,
+            payload,
             temperature=0.85,
             max_tokens=80,
-            response_format={"type": "json_object"},
         )
-        data = json.loads(completion.choices[0].message.content or "{}")
-        new_raw = str(data.get("title", "")).strip()
-        if new_raw:
-            return _format_title(new_raw)
+        if data is None and openrouter_keys:
+            data, _ = _call_openrouter_json(
+                openrouter_keys,
+                ("openai/gpt-4o-mini", "openai/gpt-4o", "meta-llama/llama-3.3-70b-instruct:free"),
+                sys_prompt,
+                payload,
+                temperature=0.85,
+                max_tokens=80,
+            )
+        if data:
+            new_raw = str(data.get("title", "")).strip()
+            if new_raw:
+                return _format_title(new_raw)
     except Exception:
         pass
     return _format_title(f"99% miss this {opening} tactic")

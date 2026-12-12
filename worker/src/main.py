@@ -71,7 +71,11 @@ def process_game(
         if remote_count > 0:
             state._data["total_rendered_count"] = remote_count
     theme = state.next_theme()
-    meta = generate_metadata(analysis.summary_json, groq_api_key=cfg.groq_api_key)
+    meta = generate_metadata(
+        analysis.summary_json,
+        groq_api_key=cfg.groq_api_key,
+        openrouter_api_key=cfg.openrouter_api_key,
+    )
     print(f"[engine] Rendering {game.game_id} | Theme: {theme.name} | Title: {meta.title}")
 
     # Broadcast "rendering" status to Supabase so Dashboard UI shows live progress
