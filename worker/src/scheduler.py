@@ -440,10 +440,6 @@ def process_due_schedules(
             {"status": "published", "video_id": video_row["id"], "published_at": now_iso}
         ).eq("id", slot["id"]).execute()
 
-        if cfg.auto_delete_from_b2_after_publish and video_row.get("b2_key"):
-            if db.delete_b2_object(video_row["b2_key"]):
-                db.client.table("videos").update({"b2_key": None, "b2_size_bytes": 0}).eq("game_id", game_id).execute()
-
         state.increment_uploads_today()
         published_count += 1
 

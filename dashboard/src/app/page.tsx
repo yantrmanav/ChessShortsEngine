@@ -13,7 +13,9 @@ import {
   Flame,
   HardDrive,
   Lightbulb,
+  PauseCircle,
   Play,
+  PlayCircle,
   Plus,
   RefreshCw,
   Search,
@@ -60,6 +62,7 @@ const DEFAULT_AUTOMATION: AutomationSettings = {
   timezone: "Asia/Kolkata",
   youtube_auto_publish: true,
   instagram_auto_publish: true,
+  rendering_paused: false,
   render_batch_size: 15,
   last_worker_heartbeat: null,
   last_worker_status: "idle",
@@ -290,13 +293,36 @@ export default function DashboardPage() {
   };
 
   const handlePruneB2 = async () => {
-    if (!confirm("Delete B2 video files for already-published Shorts/Reels to free space?")) return;
+    const all3Older30h = videos.filter(
+      (v) =>
+        v.b2_key &&
+        v.youtube_video_id &&
+        v.instagram_media_id &&
+        v.facebook_video_id &&
+        v.published_at &&
+        Date.now() - new Date(v.published_at).getTime() >= 30 * 3600 * 1000
+    ).length;
+    const msg =
+      all3Older30h > 0
+        ? `Delete ${all3Older30h} B2 file(s) already published to ALL 3 platforms (YT+IG+FB) for >=30 hours?`
+        : "No B2 files have been published on all 3 platforms (YT+IG+FB) for >=30h yet. Check individual YT/IG/FB badges in Video Library or use Free B2 on specific rows.";
+    if (all3Older30h === 0) {
+      showToast(msg, false);
+      return;
+    }
+    if (!confirm(msg)) return;
     setPruningB2(true);
     try {
-      const res = await fetch("/api/b2/prune", { method: "POST" });
+      const res = await fetch("/api/b2/prune", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "all3_30h" }),
+      });
       const json = await res.json();
       if (res.ok) {
-        showToast(`Pruned ${json.pruned} published video(s) from Backblaze B2.`);
+        showToast(
+          `Pruned ${json.pruned} B2 video(s) (YT+IG+FB >=30h). Kept ${json.skipped_not_all3 || 0} missing a platform & ${json.skipped_under_30h || 0} under 30h.`
+        );
         await refreshData();
       } else {
         showToast(json.error || "B2 prune failed", true);
@@ -304,6 +330,32 @@ export default function DashboardPage() {
     } finally {
       setPruningB2(false);
     }
+  };
+
+  const handleFreeB2File = async (v: VideoRecord) => {
+    if (!confirm(`Delete "${v.title}" from Backblaze B2 storage (keeps Supabase record & stats)?`)) return;
+    const res = await fetch("/api/b2/prune", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "free_b2_file", videoId: v.id }),
+    });
+    const json = await res.json();
+    if (res.ok) {
+      showToast(`Freed B2 file for ${v.game_id}.`);
+      await refreshData();
+    } else {
+      showToast(json.error || "Free B2 failed", true);
+    }
+  };
+
+  const handleToggleRenderPause = async () => {
+    const nextPaused = !automation.rendering_paused;
+    await handleToggleAutomation({ rendering_paused: nextPaused });
+    showToast(
+      nextPaused
+        ? "Rendering PAUSED. In-flight renders will finish safely; scheduled YT/IG/FB uploads continue."
+        : "Rendering RESUMED! Queued games will continue rendering from where they left off."
+    );
   };
 
   const handlePushToSocials = async (v: VideoRecord) => {
@@ -498,6 +550,29 @@ export default function DashboardPage() {
               active={automation.instagram_auto_publish}
               onClick={() => handleToggleAutomation({ instagram_auto_publish: !automation.instagram_auto_publish })}
             />
+            <button
+              onClick={handleToggleRenderPause}
+              title={
+                automation.rendering_paused
+                  ? "Resume queue rendering from where it left off"
+                  : "Pause new renders cleanly (in-flight video finishes without crashing)"
+              }
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ring-1 ${
+                automation.rendering_paused
+                  ? "bg-emerald-500/20 text-emerald-300 ring-emerald-400/40 hover:bg-emerald-500/30"
+                  : "bg-rose-500/15 text-rose-200 ring-rose-500/35 hover:bg-rose-500/25"
+              }`}
+            >
+              {automation.rendering_paused ? (
+                <>
+                  <PlayCircle className="h-3.5 w-3.5" /> Resume Rendering
+                </>
+              ) : (
+                <>
+                  <PauseCircle className="h-3.5 w-3.5" /> Pause Rendering
+                </>
+              )}
+            </button>
             <button
               disabled={triggeringWorker}
               onClick={handleTriggerWorker}
@@ -865,6 +940,32 @@ export default function DashboardPage() {
                       </td>
                       <td className="px-5 py-4">
                         <StatusBadge status={v.status} />
+                        <div className="mt-1.5 flex items-center gap-1 text-[10px] font-semibold">
+                          <span
+                            title={v.youtube_video_id ? `YouTube ID: ${v.youtube_video_id}` : "Not uploaded to YouTube"}
+                            className={`rounded px-1.5 py-0.5 ${
+                              v.youtube_video_id ? "bg-emerald-500/20 text-emerald-300" : "bg-white/5 text-slate-500"
+                            }`}
+                          >
+                            YT {v.youtube_video_id ? "✓" : "—"}
+                          </span>
+                          <span
+                            title={v.instagram_media_id ? `Instagram ID: ${v.instagram_media_id}` : "Not uploaded to Instagram"}
+                            className={`rounded px-1.5 py-0.5 ${
+                              v.instagram_media_id ? "bg-pink-500/20 text-pink-300" : "bg-white/5 text-slate-500"
+                            }`}
+                          >
+                            IG {v.instagram_media_id ? "✓" : "—"}
+                          </span>
+                          <span
+                            title={v.facebook_video_id ? `Facebook ID: ${v.facebook_video_id}` : "Not uploaded to Facebook"}
+                            className={`rounded px-1.5 py-0.5 ${
+                              v.facebook_video_id ? "bg-blue-500/20 text-blue-300" : "bg-white/5 text-slate-500"
+                            }`}
+                          >
+                            FB {v.facebook_video_id ? "✓" : "—"}
+                          </span>
+                        </div>
                       </td>
                       <td className="px-5 py-4 text-slate-300">
                         <div className="font-medium text-white">{(v.views || 0).toLocaleString()} views</div>
@@ -921,6 +1022,15 @@ export default function DashboardPage() {
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                           </button>
+                          {v.b2_key && (
+                            <button
+                              onClick={() => handleFreeB2File(v)}
+                              title="Delete MP4 from B2 storage only"
+                              className="inline-flex items-center rounded-lg bg-sky-500/15 p-1.5 text-sky-300 ring-1 ring-sky-500/25 hover:bg-sky-500/25"
+                            >
+                              <HardDrive className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           <button
                             onClick={() => handleDeleteVideo(v)}
                             title="Delete"

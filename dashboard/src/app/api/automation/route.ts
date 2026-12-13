@@ -11,6 +11,7 @@ const DEFAULT_AUTOMATION = {
   timezone: "Asia/Kolkata",
   youtube_auto_publish: true,
   instagram_auto_publish: true,
+  rendering_paused: false,
   render_batch_size: 15,
   last_worker_heartbeat: null,
   last_worker_status: "idle",
@@ -68,6 +69,7 @@ export async function PUT(req: NextRequest) {
     timezone: String(body.timezone || "Asia/Kolkata"),
     youtube_auto_publish: Boolean(body.youtube_auto_publish ?? true),
     instagram_auto_publish: Boolean(body.instagram_auto_publish ?? true),
+    rendering_paused: Boolean(body.rendering_paused ?? false),
     render_batch_size: Number(body.render_batch_size ?? 5),
     updated_at: new Date().toISOString(),
   };

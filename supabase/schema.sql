@@ -72,6 +72,7 @@ create table if not exists public.automation_settings (
   timezone text not null default 'Asia/Kolkata',
   youtube_auto_publish boolean not null default true,
   instagram_auto_publish boolean not null default true,
+  rendering_paused boolean not null default false,
   render_batch_size integer not null default 15,
   last_worker_heartbeat timestamptz,
   last_worker_status text not null default 'idle',

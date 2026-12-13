@@ -374,56 +374,106 @@ def run_live_cycle(
                 except Exception as exc:
                     print(f"[upload_queue] Failed {req_row.get('game_id')}: {exc}")
 
+        # 1b. Auto-delete B2 files 30h after publishing across ALL 3 platforms (YT + IG + FB)
+        db.cleanup_published_b2(min_age_hours=30.0)
+
+        # Check Dashboard Pause/Resume Rendering toggle + 9.2 GB B2 free-tier safety guard
+        rendering_paused = bool(auto_cfg.get("rendering_paused", False))
+        if not rendering_paused and db.enabled and db.get_b2_total_bytes() >= int(9.2 * 1024**3):
+            rendering_paused = True
+            print("[b2_guard] Backblaze B2 usage >= 9.2 GB / 10 GB; pausing new renders until 30h cleanup frees space.")
+
         # 2. Check latest live/monthly games first so newly played games appear within minutes
         is_seen = lambda gid: state.is_processed(gid) or db.is_processed(gid)
         games = fetch_live_games(cfg.lichess_username, cfg.chesscom_username, is_seen)
         rendered = 0
         if games:
             state.record_user_game_seen()
-            for g in games:
-                try:
-                    if process_game(g, cfg, state, db, no_upload=True, no_notify=no_notify):
-                        rendered += 1
-                except Exception as exc:
-                    print(f"[error] Failed {g.game_id}: {exc}")
+            if rendering_paused:
+                # Never lose newly played games while paused; queue them safely for Resume
+                queued_rows = [
+                    {
+                        "game_id": g.game_id,
+                        "pgn_hash": g.pgn_hash,
+                        "pgn_text": g.pgn_text,
+                        "platform": g.platform,
+                        "opening_name": g.opening_name,
+                        "eco_code": g.eco_code,
+                        "theme": "Midnight Indigo" if (i % 2 == 0) else "Emerald Obsidian",
+                        "title": f"{g.opening_name} ({g.time_control}) #Shorts",
+                        "description": "#chess #chessshorts #checkmate",
+                        "tags": ["chess", "chess shorts", "checkmate"],
+                        "instagram_caption": "",
+                        "suggested_audio_mood": "High-Tempo Phonk",
+                        "roast_popup": "",
+                        "engagement_question": "",
+                        "user_won": g.user_won,
+                        "status": "queued",
+                    }
+                    for i, g in enumerate(games)
+                ]
+                db.batch_insert_queued_games(queued_rows)
+                print(f"[render_pause] Rendering paused; queued {len(queued_rows)} new live game(s) without rendering.")
+            else:
+                for g in games:
+                    if bool(db.get_automation_settings().get("rendering_paused", False)):
+                        rendering_paused = True
+                        print("[render_pause] Paused via Dashboard UI; stopping cleanly after active render.")
+                        break
+                    try:
+                        if process_game(g, cfg, state, db, no_upload=True, no_notify=no_notify):
+                            rendered += 1
+                    except Exception as exc:
+                        print(f"[error] Failed {g.game_id}: {exc}")
 
         # 3. Pull up to render_batch_size queued games from the 4,000+ backlog (330s soft budget)
         batch_size = int(auto_cfg.get("render_batch_size") or cfg.render_batch_size)
-        for q_row in db.get_queued_videos(limit=batch_size):
-            if (time.perf_counter() - cycle_started) > 330.0:
-                print("[batch] Reached 330s soft time budget; remaining queued games stay queued for next run.")
-                break
-            gid = q_row["game_id"]
-            if not db.claim_video_for_rendering(gid):
-                continue
-            pgn_text = q_row.get("pgn_text") or ""
-            if not pgn_text:
-                db.update_video_status(gid, "failed")
-                continue
-            g_obj = _build_anonymized_game(
-                game_id=gid,
-                platform=q_row.get("platform", "lichess"),
-                pgn_text=pgn_text,
-                user_names=[cfg.lichess_username, cfg.chesscom_username],
-                opening_hint=q_row.get("opening_name", ""),
-            )
-            if g_obj is None:
-                db.update_video_status(gid, "skipped")
-                continue
-            try:
-                if process_game(g_obj, cfg, state, db, no_upload=True, no_notify=no_notify):
-                    rendered += 1
-            except Exception as exc:
-                print(f"[batch] Failed {gid}: {exc}")
-                db.update_video_status(gid, "failed")
+        if rendering_paused:
+            print("[render_pause] Batch rendering paused via Dashboard UI (already-rendered videos will still publish on schedule).")
+        else:
+            for q_row in db.get_queued_videos(limit=batch_size):
+                if bool(db.get_automation_settings().get("rendering_paused", False)):
+                    rendering_paused = True
+                    print("[render_pause] Paused via Dashboard UI; completed in-flight video cleanly and stopped queue.")
+                    break
+                if (time.perf_counter() - cycle_started) > 330.0:
+                    print("[batch] Reached 330s soft time budget; remaining queued games stay queued for next run.")
+                    break
+                gid = q_row["game_id"]
+                if not db.claim_video_for_rendering(gid):
+                    continue
+                pgn_text = q_row.get("pgn_text") or ""
+                if not pgn_text:
+                    db.update_video_status(gid, "failed")
+                    continue
+                g_obj = _build_anonymized_game(
+                    game_id=gid,
+                    platform=q_row.get("platform", "lichess"),
+                    pgn_text=pgn_text,
+                    user_names=[cfg.lichess_username, cfg.chesscom_username],
+                    opening_hint=q_row.get("opening_name", ""),
+                )
+                if g_obj is None:
+                    db.update_video_status(gid, "skipped")
+                    continue
+                try:
+                    if process_game(g_obj, cfg, state, db, no_upload=True, no_notify=no_notify):
+                        rendered += 1
+                except Exception as exc:
+                    print(f"[batch] Failed {gid}: {exc}")
+                    db.update_video_status(gid, "failed")
 
-        # 4. Run deterministic 3-5 daily auto-scheduler
+        # 4. Run deterministic 6h peak auto-scheduler
         if not no_upload:
             process_due_schedules(cfg, state, db, auto_cfg)
 
-        # 5. GM Fallback Feed if user hasn't played in 24h and queue is empty
+        # 4b. Auto-delete B2 files 30h after publishing across ALL 3 platforms (YT + IG + FB)
+        db.cleanup_published_b2(min_age_hours=30.0)
+
+        # 5. GM Fallback Feed if user hasn't played in 24h, queue is empty, and not paused
         if (
-            rendered == 0
+            not rendering_paused
+            and rendered == 0
             and cfg.enable_gm_fallback
             and state.hours_since_last_user_game() >= 24.0
             and state.can_upload_today(cfg.max_uploads_per_day)
@@ -439,7 +489,8 @@ def run_live_cycle(
 
         return rendered
     finally:
-        db.update_worker_heartbeat("idle")
+        final_paused = bool(db.get_automation_settings().get("rendering_paused", False)) if db.enabled else False
+        db.update_worker_heartbeat("paused" if final_paused else "idle")
 
 
 def run_test_latest(

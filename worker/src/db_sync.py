@@ -162,6 +162,88 @@ class SupabaseSync:
             print(f"[db_sync] B2 delete failed: {exc}")
             return False
 
+    def cleanup_published_b2(self, min_age_hours: float = 30.0) -> int:
+        """Delete B2 files ONLY when published to ALL 3 platforms (YT+IG+FB) and >=30h old."""
+        if not self.client:
+            return 0
+        from datetime import timedelta
+
+        cutoff_iso = (datetime.now(timezone.utc) - timedelta(hours=min_age_hours)).isoformat()
+        deleted = 0
+        offset = 0
+        while True:
+            try:
+                res = (
+                    self.client.table("videos")
+                    .select("id,game_id,b2_key,youtube_video_id,instagram_media_id,facebook_video_id,published_at,status")
+                    .in_("status", ["published", "Published"])
+                    .not_.is_("b2_key", "null")
+                    .not_.is_("youtube_video_id", "null")
+                    .not_.is_("instagram_media_id", "null")
+                    .not_.is_("facebook_video_id", "null")
+                    .lte("published_at", cutoff_iso)
+                    .range(offset, offset + 499)
+                    .execute()
+                )
+            except Exception as exc:
+                print(f"[cleanup_b2] Query failed: {exc}")
+                break
+
+            rows = res.data or []
+            if not rows:
+                break
+            for row in rows:
+                b2_key = str(row.get("b2_key") or "").strip()
+                yt_id = str(row.get("youtube_video_id") or "").strip()
+                ig_id = str(row.get("instagram_media_id") or "").strip()
+                fb_id = str(row.get("facebook_video_id") or "").strip()
+                if not (b2_key and yt_id and ig_id and fb_id):
+                    continue
+                if self.delete_b2_object(b2_key):
+                    try:
+                        self.client.table("videos").update(
+                            {
+                                "b2_key": None,
+                                "b2_size_bytes": 0,
+                                "storage_provider": "pruned",
+                                "updated_at": datetime.now(timezone.utc).isoformat(),
+                            }
+                        ).eq("id", row["id"]).execute()
+                        deleted += 1
+                    except Exception:
+                        pass
+            if len(rows) < 500:
+                break
+            offset += 500
+        if deleted:
+            print(f"[cleanup_b2] Auto-deleted {deleted} B2 video(s) published >= {min_age_hours}h across YT+IG+FB.")
+        return deleted
+
+    def get_b2_total_bytes(self) -> int:
+        if not self.client:
+            return 0
+        total = 0
+        offset = 0
+        while True:
+            try:
+                res = (
+                    self.client.table("videos")
+                    .select("b2_size_bytes")
+                    .not_.is_("b2_key", "null")
+                    .range(offset, offset + 999)
+                    .execute()
+                )
+            except Exception:
+                break
+            rows = res.data or []
+            if not rows:
+                break
+            total += sum(int(r.get("b2_size_bytes") or 0) for r in rows)
+            if len(rows) < 1000:
+                break
+            offset += 1000
+        return total
+
     def batch_insert_queued_games(self, rows: list[dict[str, Any]]) -> int:
         if not self.client or not rows:
             return 0

@@ -20,6 +20,8 @@ export interface VideoRecord {
   status: string;
   youtube_video_id: string | null;
   instagram_media_id: string | null;
+  facebook_video_id?: string | null;
+  published_at?: string | null;
   video_url?: string | null;
   b2_key?: string | null;
   b2_size_bytes?: number | null;
@@ -46,6 +48,7 @@ export interface AutomationSettings {
   timezone: string;
   youtube_auto_publish: boolean;
   instagram_auto_publish: boolean;
+  rendering_paused: boolean;
   render_batch_size: number;
   last_worker_heartbeat: string | null;
   last_worker_status: string;
