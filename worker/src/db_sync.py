@@ -233,19 +233,31 @@ class SupabaseSync:
             print(f"[db_sync] recover_stale_rendering failed: {exc}")
             return 0
 
-    def get_ready_videos(self, limit: int = 50) -> list[dict[str, Any]]:
+    def get_ready_videos(self, limit: int = 5000) -> list[dict[str, Any]]:
         if not self.client:
             return []
         try:
-            res = (
-                self.client.table("videos")
-                .select("*")
-                .in_("status", ["ready", "Rendered"])
-                .order("excitement_score", desc=True)
-                .limit(limit)
-                .execute()
-            )
-            return res.data or []
+            out: list[dict[str, Any]] = []
+            page_size = 1000
+            offset = 0
+            while offset < limit:
+                batch = min(page_size, limit - offset)
+                res = (
+                    self.client.table("videos")
+                    .select("*")
+                    .in_("status", ["ready", "Rendered"])
+                    .order("excitement_score", desc=True)
+                    .range(offset, offset + batch - 1)
+                    .execute()
+                )
+                rows = res.data or []
+                if not rows:
+                    break
+                out.extend(rows)
+                if len(rows) < batch:
+                    break
+                offset += batch
+            return out
         except Exception:
             return []
 

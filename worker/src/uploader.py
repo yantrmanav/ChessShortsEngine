@@ -118,6 +118,7 @@ def upload_to_youtube(
     mp4_path: Path,
     meta: ViralMetadata,
     cfg: AppConfig,
+    publish_at: str | None = None,
 ) -> str | None:
     """Upload MP4 to YouTube Shorts via videos().insert()."""
     if not cfg.enable_youtube_upload or not cfg.credentials_path.exists():
@@ -127,6 +128,12 @@ def upload_to_youtube(
 
     thumb_path, _ = extract_midgame_thumbnail(mp4_path)
     youtube = get_youtube_service(cfg)
+    status_obj: dict[str, Any] = {
+        "privacyStatus": "private" if publish_at else cfg.youtube_privacy,
+        "selfDeclaredMadeForKids": False,
+    }
+    if publish_at:
+        status_obj["publishAt"] = publish_at
     body = {
         "snippet": {
             "title": meta.title,
@@ -134,10 +141,7 @@ def upload_to_youtube(
             "tags": meta.tags,
             "categoryId": "20",  # Gaming
         },
-        "status": {
-            "privacyStatus": cfg.youtube_privacy,
-            "selfDeclaredMadeForKids": False,
-        },
+        "status": status_obj,
     }
     media = MediaFileUpload(str(mp4_path), chunksize=-1, resumable=True, mimetype="video/mp4")
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
@@ -321,6 +325,7 @@ def upload_to_facebook(
     meta: ViralMetadata,
     cfg: AppConfig,
     presigned_url: str | None = None,
+    scheduled_publish_time: int | None = None,
 ) -> str | None:
     """Publish Reel/Short video to Facebook Page (requires pages_manage_posts)."""
     if not cfg.enable_facebook_upload or not cfg.fb_page_id or not cfg.fb_access_token:
@@ -329,28 +334,26 @@ def upload_to_facebook(
     base_graph = "https://graph.facebook.com/v21.0"
     page_token = _resolve_fb_page_token(cfg.fb_page_id, cfg.fb_access_token)
     _, thumb_offset_ms = extract_midgame_thumbnail(mp4_path)
+    common_data: dict[str, Any] = {
+        "title": meta.title,
+        "description": meta.instagram_caption or meta.description,
+        "thumb_offset": str(thumb_offset_ms),
+        "access_token": page_token,
+    }
+    if scheduled_publish_time is not None:
+        common_data["published"] = "false"
+        common_data["scheduled_publish_time"] = str(scheduled_publish_time)
     if presigned_url:
         resp = requests.post(
             f"{base_graph}/{cfg.fb_page_id}/videos",
-            data={
-                "file_url": presigned_url,
-                "title": meta.title,
-                "description": meta.instagram_caption or meta.description,
-                "thumb_offset": str(thumb_offset_ms),
-                "access_token": page_token,
-            },
+            data={**common_data, "file_url": presigned_url},
             timeout=60,
         )
     else:
         with open(mp4_path, "rb") as f:
             resp = requests.post(
                 f"{base_graph}/{cfg.fb_page_id}/videos",
-                data={
-                    "title": meta.title,
-                    "description": meta.instagram_caption or meta.description,
-                    "thumb_offset": str(thumb_offset_ms),
-                    "access_token": page_token,
-                },
+                data=common_data,
                 files={"source": f},
                 timeout=120,
             )
@@ -364,25 +367,31 @@ def upload_video(
     meta: ViralMetadata,
     cfg: AppConfig,
     presigned_url: str | None = None,
+    skip_yt: bool = False,
+    skip_ig: bool = False,
+    skip_fb: bool = False,
 ) -> UploadResult:
     yt_id: str | None = None
     ig_id: str | None = None
     fb_id: str | None = None
 
-    try:
-        yt_id = upload_to_youtube(mp4_path, meta, cfg)
-    except Exception as exc:
-        print(f"[uploader] YouTube upload skipped/failed: {exc}")
+    if not skip_yt:
+        try:
+            yt_id = upload_to_youtube(mp4_path, meta, cfg)
+        except Exception as exc:
+            print(f"[uploader] YouTube upload skipped/failed: {exc}")
 
-    try:
-        ig_id = upload_to_instagram(mp4_path, meta, cfg, presigned_url=presigned_url)
-    except Exception as exc:
-        print(f"[uploader] Instagram upload skipped/failed: {exc}")
+    if not skip_ig:
+        try:
+            ig_id = upload_to_instagram(mp4_path, meta, cfg, presigned_url=presigned_url)
+        except Exception as exc:
+            print(f"[uploader] Instagram upload skipped/failed: {exc}")
 
-    try:
-        fb_id = upload_to_facebook(mp4_path, meta, cfg, presigned_url=presigned_url)
-    except Exception as exc:
-        print(f"[uploader] Facebook upload skipped/failed: {exc}")
+    if not skip_fb:
+        try:
+            fb_id = upload_to_facebook(mp4_path, meta, cfg, presigned_url=presigned_url)
+        except Exception as exc:
+            print(f"[uploader] Facebook upload skipped/failed: {exc}")
 
     if (ig_id and cfg.enable_instagram_publish) or (yt_id and cfg.youtube_privacy == "public") or fb_id:
         status = "Published"

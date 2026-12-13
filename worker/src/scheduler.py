@@ -14,7 +14,7 @@ from src.config import AppConfig
 from src.db_sync import SupabaseSync
 from src.metadata_gen import ViralMetadata
 from src.state import StateManager
-from src.uploader import upload_video
+from src.uploader import upload_to_facebook, upload_to_youtube, upload_video
 
 
 def _pick_weighted_video(
@@ -133,8 +133,33 @@ def ensure_todays_schedule(db: SupabaseSync, auto_cfg: dict[str, Any]) -> list[d
     return existing + rows_to_insert
 
 
-def schedule_all_ready_videos(db: SupabaseSync, auto_cfg: dict[str, Any]) -> int:
-    """Schedule all unscheduled ready videos at 6-hour peak slots, alternating Blue/Green themes."""
+def _fetch_all_schedule_rows(db: SupabaseSync) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        batch = (
+            db.client.table("daily_schedule")
+            .select("id,schedule_date,slot_index,scheduled_for,video_id,status")
+            .order("scheduled_for", desc=True)
+            .range(offset, offset + 999)
+            .execute()
+        ).data or []
+        if not batch:
+            break
+        rows.extend(batch)
+        if len(batch) < 1000:
+            break
+        offset += 1000
+    return rows
+
+
+def schedule_all_ready_videos(
+    db: SupabaseSync,
+    auto_cfg: dict[str, Any],
+    reset_pending: bool = False,
+    first_slot_local: datetime | None = None,
+) -> int:
+    """Schedule ALL unscheduled ready videos at 6-hour peak slots, alternating Blue/Green themes."""
     if not db.enabled:
         return 0
 
@@ -142,41 +167,46 @@ def schedule_all_ready_videos(db: SupabaseSync, auto_cfg: dict[str, Any]) -> int
     tz = ZoneInfo(tz_name)
     now_local = datetime.now(tz)
 
-    ready_videos = db.get_ready_videos(limit=500)
+    if reset_pending:
+        db.client.table("daily_schedule").delete().eq("status", "scheduled").execute()
+
+    ready_videos = db.get_ready_videos(limit=5000)
     if not ready_videos:
         return 0
 
-    sched_rows = (
-        db.client.table("daily_schedule")
-        .select("schedule_date,slot_index,scheduled_for,video_id,status")
-        .order("scheduled_for", desc=True)
-        .limit(1000)
-        .execute()
-    ).data or []
+    sched_rows = _fetch_all_schedule_rows(db)
     already_scheduled_ids = {r["video_id"] for r in sched_rows if r.get("video_id")}
+    used_keys: set[tuple[str, int]] = {
+        (str(r["schedule_date"]), int(r["slot_index"])) for r in sched_rows
+    }
     unscheduled = [v for v in ready_videos if v["id"] not in already_scheduled_ids]
     if not unscheduled:
         return 0
 
-    # Determine next 6-hour peak slot (03:00, 09:00, 15:00, 21:00 local)
-    peak_hours = (3, 9, 15, 21)
-    if sched_rows:
+    # Peak 6-hour cadence: 00:00, 06:00, 12:00, 18:00 (starts cleanly with 12:00 PM IST peak)
+    peak_hours = (0, 6, 12, 18)
+    if first_slot_local is not None:
+        cursor = first_slot_local.astimezone(tz)
+    elif sched_rows:
         last_dt = datetime.fromisoformat(str(sched_rows[0]["scheduled_for"]).replace("Z", "+00:00")).astimezone(tz)
-        cursor = max(now_local + timedelta(minutes=15), last_dt + timedelta(hours=6))
+        cursor = max(now_local + timedelta(minutes=2), last_dt + timedelta(hours=6))
+        aligned_hour = next((h for h in peak_hours if h >= cursor.hour and (h > cursor.hour or cursor.minute == 0)), None)
+        if aligned_hour is None:
+            cursor = (cursor + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        else:
+            cursor = cursor.replace(hour=aligned_hour, minute=0, second=0, microsecond=0)
     else:
-        cursor = now_local + timedelta(minutes=15)
+        cursor = now_local.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        aligned_hour = next((h for h in peak_hours if h >= cursor.hour), None)
+        if aligned_hour is None:
+            cursor = (cursor + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        else:
+            cursor = cursor.replace(hour=aligned_hour, minute=0, second=0, microsecond=0)
 
-    # Snap cursor forward to the next 6h peak hour
-    aligned_hour = next((h for h in peak_hours if h > cursor.hour or (h == cursor.hour and cursor.minute == 0)), None)
-    if aligned_hour is None:
-        cursor = (cursor + timedelta(days=1)).replace(hour=3, minute=0, second=0, microsecond=0)
-    else:
-        cursor = cursor.replace(hour=aligned_hour, minute=0, second=0, microsecond=0)
-
-    # Start alternating opposite to the most recent published/scheduled theme (last published was Blue -> next Green)
+    # Start alternating opposite to last published video (Midnight Indigo -> Emerald Obsidian first)
     blues = [v for v in unscheduled if v.get("theme") == "Midnight Indigo"]
     greens = [v for v in unscheduled if v.get("theme") != "Midnight Indigo"]
-    want_blue = False  # Alternate after Midnight Indigo
+    want_blue = False
     ordered: list[dict[str, Any]] = []
     while blues or greens:
         if want_blue and blues:
@@ -189,12 +219,16 @@ def schedule_all_ready_videos(db: SupabaseSync, auto_cfg: dict[str, Any]) -> int
             ordered.append(greens.pop(0))
         want_blue = not want_blue
 
-    to_upsert: list[dict[str, Any]] = []
+    to_insert: list[dict[str, Any]] = []
     for vid in ordered:
-        slot_index = peak_hours.index(cursor.hour) + 1 if cursor.hour in peak_hours else 1
-        to_upsert.append(
+        d_str = cursor.strftime("%Y-%m-%d")
+        slot_index = (cursor.hour // 6) + 1
+        while (d_str, slot_index) in used_keys:
+            slot_index += 1
+        used_keys.add((d_str, slot_index))
+        to_insert.append(
             {
-                "schedule_date": cursor.strftime("%Y-%m-%d"),
+                "schedule_date": d_str,
                 "slot_index": slot_index,
                 "scheduled_for": cursor.astimezone(timezone.utc).isoformat(),
                 "video_id": vid["id"],
@@ -203,11 +237,125 @@ def schedule_all_ready_videos(db: SupabaseSync, auto_cfg: dict[str, Any]) -> int
         )
         cursor = cursor + timedelta(hours=6)
 
-    for i in range(0, len(to_upsert), 200):
+    for i in range(0, len(to_insert), 200):
         db.client.table("daily_schedule").upsert(
-            to_upsert[i : i + 200], on_conflict="schedule_date,slot_index"
+            to_insert[i : i + 200], on_conflict="schedule_date,slot_index"
         ).execute()
-    return len(to_upsert)
+    return len(to_insert)
+
+
+def _prepare_mp4_and_meta(
+    cfg: AppConfig,
+    db: SupabaseSync,
+    video_row: dict[str, Any],
+) -> tuple[Path | None, str | None, ViralMetadata]:
+    game_id = video_row["game_id"]
+    mp4_path = cfg.output_path / f"{game_id}.mp4"
+    presigned = None
+    if video_row.get("b2_key"):
+        presigned = db.generate_b2_presigned_url(video_row["b2_key"], expires_in=3600)
+    if not mp4_path.exists():
+        dl_url = presigned or video_row.get("video_url")
+        if dl_url:
+            mp4_path.parent.mkdir(parents=True, exist_ok=True)
+            r = requests.get(dl_url, timeout=60)
+            r.raise_for_status()
+            mp4_path.write_bytes(r.content)
+    meta = ViralMetadata(
+        title=video_row.get("title", "Chess Short #Shorts"),
+        description=video_row.get("description", ""),
+        tags=video_row.get("tags") or [],
+        instagram_caption=video_row.get("instagram_caption", ""),
+        suggested_audio_mood=video_row.get("suggested_audio_mood", "High-Tempo Phonk"),
+        roast_popup=video_row.get("roast_popup", ""),
+        voiceover_intro="",
+        voiceover_roast="",
+        engagement_question=video_row.get("engagement_question", ""),
+        source="scheduler",
+    )
+    return (mp4_path if mp4_path.exists() else None), presigned, meta
+
+
+def pre_schedule_yt_fb_horizon(
+    cfg: AppConfig,
+    db: SupabaseSync,
+    auto_cfg: dict[str, Any],
+    max_per_run: int = 4,
+) -> int:
+    """Pre-upload next upcoming slots to YouTube (publishAt) and Facebook Page (scheduled_publish_time)."""
+    if not db.enabled:
+        return 0
+    yt_auto = bool(auto_cfg.get("youtube_auto_publish", True))
+    if not yt_auto:
+        return 0
+
+    now_utc = datetime.now(timezone.utc)
+    cutoff_utc = now_utc + timedelta(minutes=12)
+    upcoming = (
+        db.client.table("daily_schedule")
+        .select("id,scheduled_for,video_id")
+        .eq("status", "scheduled")
+        .gt("scheduled_for", cutoff_utc.isoformat())
+        .order("scheduled_for", desc=False)
+        .limit(12)
+        .execute()
+    ).data or []
+
+    scheduled_count = 0
+    for slot in upcoming:
+        if scheduled_count >= max_per_run:
+            break
+        vid_uuid = slot.get("video_id")
+        if not vid_uuid:
+            continue
+        res = db.client.table("videos").select("*").eq("id", vid_uuid).limit(1).execute()
+        if not res.data:
+            continue
+        video_row = res.data[0]
+        if video_row.get("status") not in {"ready", "Rendered", "Private/Draft"}:
+            continue
+        need_yt = bool(cfg.enable_youtube_upload and not video_row.get("youtube_video_id"))
+        need_fb = bool(cfg.enable_facebook_upload and not video_row.get("facebook_video_id"))
+        if not need_yt and not need_fb:
+            continue
+
+        sched_dt = datetime.fromisoformat(str(slot["scheduled_for"]).replace("Z", "+00:00"))
+        sched_iso = sched_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sched_unix = int(sched_dt.timestamp())
+
+        mp4_path, presigned, meta = _prepare_mp4_and_meta(cfg, db, video_row)
+        if not mp4_path:
+            continue
+
+        updates: dict[str, Any] = {}
+        if need_yt:
+            try:
+                yt_id = upload_to_youtube(mp4_path, meta, cfg, publish_at=sched_iso)
+                if yt_id:
+                    updates["youtube_video_id"] = yt_id
+                    print(f"[pre_schedule] YT scheduled {video_row['game_id']} -> {yt_id} at {sched_iso}")
+            except Exception as exc:
+                err_s = str(exc)
+                print(f"[pre_schedule] YT failed for {video_row['game_id']}: {err_s}")
+                if any(tok in err_s for tok in ("quotaExceeded", "Quota exceeded", "rateLimitExceeded", "uploadLimitExceeded")):
+                    need_yt = False  # Stop retrying YT in this loop; keep FB pre-scheduling
+                    cfg.enable_youtube_upload = False
+
+        if need_fb:
+            try:
+                fb_id = upload_to_facebook(mp4_path, meta, cfg, presigned_url=presigned, scheduled_publish_time=sched_unix)
+                if fb_id:
+                    updates["facebook_video_id"] = fb_id
+                    print(f"[pre_schedule] FB scheduled {video_row['game_id']} -> {fb_id} at {sched_iso}")
+            except Exception as exc:
+                print(f"[pre_schedule] FB failed for {video_row['game_id']}: {exc}")
+
+        if updates:
+            updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+            db.client.table("videos").update(updates).eq("game_id", video_row["game_id"]).execute()
+            scheduled_count += 1
+
+    return scheduled_count
 
 
 def process_due_schedules(
@@ -220,8 +368,8 @@ def process_due_schedules(
     if not db.enabled or not auto_cfg.get("master_autopilot_enabled", True):
         return 0
 
-    ensure_todays_schedule(db, auto_cfg)
     schedule_all_ready_videos(db, auto_cfg)
+    pre_schedule_yt_fb_horizon(cfg, db, auto_cfg, max_per_run=2)
     now_utc = datetime.now(timezone.utc)
     slots = (
         db.client.table("daily_schedule")
@@ -263,34 +411,19 @@ def process_due_schedules(
             continue
 
         game_id = video_row["game_id"]
-        mp4_path = cfg.output_path / f"{game_id}.mp4"
-        presigned = None
-        if video_row.get("b2_key"):
-            presigned = db.generate_b2_presigned_url(video_row["b2_key"], expires_in=3600)
-        if not mp4_path.exists():
-            dl_url = presigned or video_row.get("video_url")
-            if dl_url:
-                mp4_path.parent.mkdir(parents=True, exist_ok=True)
-                r = requests.get(dl_url, timeout=60)
-                r.raise_for_status()
-                mp4_path.write_bytes(r.content)
-
-        if not mp4_path.exists():
+        mp4_path, presigned, meta = _prepare_mp4_and_meta(cfg, db, video_row)
+        if not mp4_path:
             continue
 
-        meta = ViralMetadata(
-            title=video_row.get("title", "Chess Short #Shorts"),
-            description=video_row.get("description", ""),
-            tags=video_row.get("tags") or [],
-            instagram_caption=video_row.get("instagram_caption", ""),
-            suggested_audio_mood=video_row.get("suggested_audio_mood", "High-Tempo Phonk"),
-            roast_popup=video_row.get("roast_popup", ""),
-            voiceover_intro="",
-            voiceover_roast="",
-            engagement_question=video_row.get("engagement_question", ""),
-            source="scheduler",
+        up = upload_video(
+            mp4_path,
+            meta,
+            cfg,
+            presigned_url=presigned,
+            skip_yt=bool(video_row.get("youtube_video_id")),
+            skip_ig=bool(video_row.get("instagram_media_id")),
+            skip_fb=bool(video_row.get("facebook_video_id")),
         )
-        up = upload_video(mp4_path, meta, cfg, presigned_url=presigned)
         now_iso = now_utc.isoformat()
 
         db.client.table("videos").update(
