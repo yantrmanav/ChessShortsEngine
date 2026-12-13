@@ -585,10 +585,10 @@ export default function DashboardPage() {
               <div className="flex items-center gap-2">
                 <CalendarClock className="h-5 w-5 text-amber-400" />
                 <h2 className="text-base font-semibold text-white">
-                  Today&apos;s Deterministic Upload Schedule ({automation.timezone})
+                  6-Hour Peak Upload Schedule ({automation.timezone})
                 </h2>
               </div>
-              <span className="text-xs text-slate-400">{schedule.length} slots</span>
+              <span className="text-xs text-slate-400">{schedule.length} upcoming slots</span>
             </div>
 
             {schedule.length === 0 ? (
@@ -596,7 +596,7 @@ export default function DashboardPage() {
                 Schedule will be auto-generated on the next 7-minute worker tick (click <strong>Run Worker Now</strong> to generate immediately).
               </p>
             ) : (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3 lg:grid-cols-5">
+              <div className="grid max-h-[420px] grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-3 lg:grid-cols-4">
                 {schedule.map((slot) => {
                   const slotTheme = slot.video?.theme;
                   const borderAccent =
@@ -605,14 +605,17 @@ export default function DashboardPage() {
                       : slotTheme === "Midnight Indigo"
                       ? "border-t-2 border-t-blue-400/80"
                       : "";
+                  const dt = new Date(slot.scheduled_for);
+                  const dateLabel = dt.toLocaleDateString([], { month: "short", day: "numeric" });
+                  const timeLabel = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
                   return (
                   <div key={slot.id} className={`rounded-2xl bg-white/[0.03] p-4 ring-1 ring-white/10 ${borderAccent}`}>
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-amber-300">Slot #{slot.slot_index}</span>
+                      <span className="font-semibold text-amber-300">{dateLabel} • Slot #{slot.slot_index}</span>
                       <StatusBadge status={slot.status} />
                     </div>
                     <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-slate-400">
-                      <span>{new Date(slot.scheduled_for).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                      <span>{timeLabel}</span>
                       {slotTheme && <ThemeBadge theme={slotTheme} compact />}
                     </div>
                     <div className="mt-2 line-clamp-2 text-sm font-medium text-white">

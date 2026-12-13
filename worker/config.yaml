@@ -10,7 +10,7 @@ max_video_seconds: 40
 youtube_privacy: "private"
 enable_youtube_upload: true
 enable_instagram_upload: true
-enable_instagram_publish: false
+enable_instagram_publish: true
 enable_facebook_upload: true
 enable_voiceover: true
 enable_gm_fallback: true
