@@ -63,7 +63,7 @@ def process_game(
     if not analysis.is_exciting:
         print(f"[filter] Skipping dull game {game.game_id} (max_swing={analysis.summary_json['max_eval_swing_cp']}cp)")
         state.mark_processed(game.game_id, {"skipped": True, "reason": "dull"})
-        db.upsert_video({"game_id": game.game_id, "status": "skipped"})
+        db.update_video_status(game.game_id, "skipped")
         return None
 
     if state.total_rendered_count == 0 and db.enabled:
@@ -398,7 +398,7 @@ def run_live_cycle(
                 continue
             pgn_text = q_row.get("pgn_text") or ""
             if not pgn_text:
-                db.upsert_video({"game_id": gid, "status": "failed"})
+                db.update_video_status(gid, "failed")
                 continue
             g_obj = _build_anonymized_game(
                 game_id=gid,
@@ -408,14 +408,14 @@ def run_live_cycle(
                 opening_hint=q_row.get("opening_name", ""),
             )
             if g_obj is None:
-                db.upsert_video({"game_id": gid, "status": "failed"})
+                db.update_video_status(gid, "skipped")
                 continue
             try:
                 if process_game(g_obj, cfg, state, db, no_upload=True, no_notify=no_notify):
                     rendered += 1
             except Exception as exc:
                 print(f"[batch] Failed {gid}: {exc}")
-                db.upsert_video({"game_id": gid, "status": "failed"})
+                db.update_video_status(gid, "failed")
 
         # 4. Run deterministic 3-5 daily auto-scheduler
         if not no_upload:

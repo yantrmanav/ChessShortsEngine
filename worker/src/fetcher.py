@@ -107,6 +107,9 @@ def _build_anonymized_game(
         return None
 
     headers = game.headers
+    variant = (headers.get("Variant") or "Standard").strip().lower()
+    if variant not in ("", "standard") or game.board().uci_variant != "chess":
+        return None
     white_name = (headers.get("White") or "").strip().lower()
     black_name = (headers.get("Black") or "").strip().lower()
     normalized_users = {u.strip().lower() for u in user_names if u.strip()}

@@ -273,10 +273,23 @@ class SupabaseSync:
         if not self.client:
             return
         try:
+            if not payload.get("platform") and payload.get("game_id"):
+                gid = str(payload["game_id"])
+                payload["platform"] = "lichess" if gid.startswith("lichess_") else "chesscom"
             payload["updated_at"] = datetime.now(timezone.utc).isoformat()
             self.client.table("videos").upsert(payload, on_conflict="game_id").execute()
         except Exception as exc:
             print(f"[db_sync] upsert_video failed: {exc}")
+
+    def update_video_status(self, game_id: str, status: str) -> None:
+        if not self.client:
+            return
+        try:
+            self.client.table("videos").update(
+                {"status": status, "updated_at": datetime.now(timezone.utc).isoformat()}
+            ).eq("game_id", game_id).execute()
+        except Exception as exc:
+            print(f"[db_sync] update_video_status failed: {exc}")
 
     def get_settings(self) -> dict[str, Any]:
         if not self.client:
