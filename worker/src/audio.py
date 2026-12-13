@@ -61,6 +61,44 @@ def _place(bus: np.ndarray, clip: np.ndarray | None, ts_sec: float, gain: float 
     bus[start_idx:end_idx] += clip[: end_idx - start_idx] * gain
 
 
+def _synth_pentatonic_pluck(freq_hz: float, duration: float = 0.22) -> np.ndarray:
+    """Warm melodic pluck note synced to chess piece landings."""
+    n = int(SAMPLE_RATE * duration)
+    t = np.linspace(0.0, duration, n, endpoint=False, dtype=np.float32)
+    env = np.exp(-14.0 * t) * np.minimum(1.0, t / 0.005)
+    sig = (
+        0.65 * np.sin(2.0 * np.pi * freq_hz * t)
+        + 0.25 * np.sin(2.0 * np.pi * (freq_hz * 2.0) * t) * np.exp(-20.0 * t)
+        + 0.10 * np.sin(2.0 * np.pi * (freq_hz * 3.0) * t) * np.exp(-28.0 * t)
+    )
+    return (sig * env).astype(np.float32)
+
+
+def _synth_808_kick(duration: float = 0.24) -> np.ndarray:
+    """Punchy sub-bass 808 beat kick triggered on captures & tactical hits."""
+    n = int(SAMPLE_RATE * duration)
+    t = np.linspace(0.0, duration, n, endpoint=False, dtype=np.float32)
+    freq = 44.0 + 78.0 * np.exp(-26.0 * t)
+    phase = 2.0 * np.pi * np.cumsum(freq) / SAMPLE_RATE
+    env = np.exp(-9.5 * t) * np.minimum(1.0, t / 0.004)
+    return (np.tanh(1.6 * np.sin(phase)) * env).astype(np.float32)
+
+
+def _synth_chord_stab(freqs: tuple[float, ...], duration: float = 0.42) -> np.ndarray:
+    """Harmonic chord stab for checks and checkmate resolution."""
+    n = int(SAMPLE_RATE * duration)
+    t = np.linspace(0.0, duration, n, endpoint=False, dtype=np.float32)
+    env = np.exp(-6.5 * t) * np.minimum(1.0, t / 0.008)
+    out = np.zeros(n, dtype=np.float32)
+    for f in freqs:
+        out += np.sin(2.0 * np.pi * f * t)
+    return ((out / max(1, len(freqs))) * env).astype(np.float32)
+
+
+# D-minor pentatonic scale (viral dark-cinematic / phonk progression)
+_DM_PENTATONIC = (146.83, 174.61, 196.00, 220.00, 261.63, 293.66, 349.23, 440.00)
+
+
 def _apply_duck_region(duck: np.ndarray, start_sec: float, dur_sec: float, target_gain: float = 0.42) -> None:
     """Apply smooth -7.5dB ducking with 300ms recovery tail."""
     s_idx = max(0, int(round(start_sec * SAMPLE_RATE)))
@@ -161,23 +199,34 @@ def build_audio_track(
                 clip = sfx.get("move")
             _place(foley_bus, clip, land_sec, gain=0.75)
 
+        # Musical beat & melodic note layer synced to moves, captures, and checks
+        tension_step = min(len(_DM_PENTATONIC) - 1, (m.move_number + int(abs(m.eval_swing_cp) // 120)) % len(_DM_PENTATONIC))
+        note_freq = _DM_PENTATONIC[tension_step]
+        _place(bgm_bus, _synth_pentatonic_pluck(note_freq), land_sec, gain=0.22)
+        if m.is_capture or m.is_check:
+            _place(bgm_bus, _synth_808_kick(), land_sec, gain=0.32)
+
         # Tactical & Emotional FX cues
         if m.classification == "checkmate":
             end_clip = sfx.get("checkmate_boom")
             if end_clip is None:
                 end_clip = sfx.get("game_end")
             _place(fx_bus, end_clip, land_sec, gain=0.90)
+            _place(bgm_bus, _synth_chord_stab((146.83, 220.00, 293.66, 369.99), duration=0.85), land_sec, gain=0.36)
             _apply_duck_region(duck_env, land_sec, 0.7, target_gain=0.42)
         elif m.classification == "blunder":
             _place(fx_bus, sfx.get("blunder_impact"), land_sec, gain=0.85)
+            _place(bgm_bus, _synth_808_kick(0.32), land_sec, gain=0.38)
             _apply_duck_region(duck_env, land_sec, 0.4, target_gain=0.45)
         elif m.classification in {"brilliant", "great"}:
             _place(fx_bus, sfx.get("brilliant_chime"), land_sec, gain=0.75)
+            _place(bgm_bus, _synth_chord_stab((293.66, 349.23, 440.00, 523.25), duration=0.50), land_sec, gain=0.28)
         elif m.is_check:
             chk_clip = sfx.get("check_cue")
             if chk_clip is None:
                 chk_clip = sfx.get("check")
             _place(fx_bus, chk_clip, land_sec, gain=0.75)
+            _place(bgm_bus, _synth_chord_stab((293.66, 349.23, 440.00), duration=0.35), land_sec, gain=0.24)
 
     # End game cue if not already checkmate
     if analysis.result_banner != "CHECKMATE":

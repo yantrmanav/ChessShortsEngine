@@ -121,6 +121,7 @@ class SpriteCache:
         self.square_size = square_size
         self.pieces: dict[str, Image.Image] = {}
         self.piece_shadows: dict[str, Image.Image] = {}
+        self.piece_glows: dict[str, Image.Image] = {}
         self.mini_pieces: dict[str, Image.Image] = {}
         self.badges: dict[str, Image.Image] = {}
         self.mascot: Image.Image | None = None
@@ -137,9 +138,14 @@ class SpriteCache:
                 # Pre-bake soft blurred drop shadow (blur=12px, opacity=0.35)
                 alpha = sp.getchannel("A")
                 shadow = Image.new("RGBA", sp.size, (0, 0, 0, 0))
-                shadow_fill = Image.new("RGBA", sp.size, (0, 0, 0, 90))
+                shadow_fill = Image.new("RGBA", sp.size, (0, 0, 0, 105))
                 shadow.paste(shadow_fill, (0, 0), alpha)
                 self.piece_shadows[sym] = shadow.filter(ImageFilter.GaussianBlur(radius=6))
+                # Pre-bake 3D studio rim-glow aura for active/hero pieces
+                glow = Image.new("RGBA", sp.size, (0, 0, 0, 0))
+                glow_col = (125, 211, 252, 130) if sym.isupper() else (167, 243, 208, 110)
+                glow.paste(Image.new("RGBA", sp.size, glow_col), (0, 0), alpha)
+                self.piece_glows[sym] = glow.filter(ImageFilter.GaussianBlur(radius=8))
                 self.mini_pieces[sym] = _rasterize_svg(svg_path, mini_size, mini_size)
 
         badge_map = {
@@ -259,6 +265,10 @@ class VideoRenderer:
         self.channel_handle = channel_handle
         self.sq_size = video_cfg.board_size // 8
         self.sprites = SpriteCache(assets_dir, self.sq_size)
+        bsize = video_cfg.board_size
+        yy, xx = np.ogrid[: bsize * 2, : bsize * 2]
+        dist2 = ((xx - bsize) ** 2 + (yy - bsize) ** 2) / ((self.sq_size * 2.8) ** 2)
+        self._spot_kernel = np.exp(-0.65 * dist2).astype(np.float32)
 
         self.font_hook = _load_font(52, bold=True)
         self.font_pill = _load_font(28, bold=True)
@@ -477,8 +487,11 @@ class VideoRenderer:
         checker_sq: int | None = None,
         telegraph_sq: int | None = None,
         telegraph_pulse: float = 0.0,
+        spotlight_sq: int | None = None,
+        spotlight_strength: float = 0.20,
         zoom: float = 1.0,
         zoom_center_sq: int | None = None,
+        zoom_center_xy: tuple[float, float] | None = None,
         perspective_taper: float = 0.0,
         checkmate_king_sq: int | None = None,
     ) -> Image.Image:
@@ -495,9 +508,17 @@ class VideoRenderer:
             odraw = ImageDraw.Draw(overlay)
             if highlight_squares is not None:
                 hl_rgba = _hex_to_rgba(self.theme.highlight_hex, self.theme.highlight_alpha * highlight_alpha_scale)
-                for sq in highlight_squares:
+                for idx_sq, sq in enumerate(highlight_squares):
                     sx, sy = _square_to_board_xy(sq, flip_board, self.sq_size)
                     odraw.rectangle([sx, sy, sx + self.sq_size, sy + self.sq_size], fill=hl_rgba)
+                    if idx_sq == 1:
+                        # Subtle neon rim glow on destination square
+                        rim_rgb = _hex_to_rgb(self.theme.pill_text)
+                        odraw.rectangle(
+                            [sx + 2, sy + 2, sx + self.sq_size - 2, sy + self.sq_size - 2],
+                            outline=(*rim_rgb, int(190 * highlight_alpha_scale)),
+                            width=4,
+                        )
 
             if check_king_sq is not None and self.cfg.enable_check_pin_telegraph:
                 kx, ky = _square_to_board_xy(check_king_sq, flip_board, self.sq_size)
@@ -566,13 +587,20 @@ class VideoRenderer:
             if sprite:
                 if self.cfg.enable_piece_lift_shadow:
                     lift_scale = 1.0 + 0.14 * lift_sin
+                    glow = self.sprites.piece_glows.get(anim_move.piece_symbol)
+                    if glow is not None:
+                        gw = max(1, int(round(glow.width * lift_scale)))
+                        gh = max(1, int(round(glow.height * lift_scale)))
+                        gl_scaled = glow.resize((gw, gh), Image.Resampling.BILINEAR)
+                        gl_off = (self.sq_size - gw) // 2
+                        board_img.paste(gl_scaled, (int(cx + gl_off), int(cy + gl_off - 6 * lift_sin)), gl_scaled)
                     shadow = self.sprites.piece_shadows.get(anim_move.piece_symbol)
                     if shadow is not None:
                         sh_off = (self.sq_size - shadow.width) // 2
                         board_img.paste(shadow, (int(cx + sh_off), int(cy + sh_off + 6 + 8 * lift_sin)), shadow)
                     new_w = max(1, int(round(sprite.width * lift_scale)))
                     new_h = max(1, int(round(sprite.height * lift_scale)))
-                    lifted = sprite.resize((new_w, new_h), Image.Resampling.BILINEAR)
+                    lifted = sprite.resize((new_w, new_h), Image.Resampling.BICUBIC)
                     offset = (self.sq_size - lifted.width) // 2
                     board_img.paste(lifted, (int(cx + offset), int(cy + offset - 6 * lift_sin)), lifted)
                 else:
@@ -605,10 +633,26 @@ class VideoRenderer:
         if checkmate_king_sq is not None:
             board_img = self._draw_checkmate_stamp(board_img, checkmate_king_sq, flip_board)
 
+        if spotlight_strength > 0.01:
+            bsize = self.cfg.board_size
+            if spotlight_sq is not None:
+                sx, sy = _square_to_board_xy(spotlight_sq, flip_board, self.sq_size)
+                fx, fy = int(round(sx + self.sq_size / 2)), int(round(sy + self.sq_size / 2))
+            else:
+                fx, fy = bsize // 2, bsize // 2
+            fx = max(0, min(bsize, fx))
+            fy = max(0, min(bsize, fy))
+            spot = self._spot_kernel[bsize - fy : 2 * bsize - fy, bsize - fx : 2 * bsize - fx]
+            gain = (1.0 - spotlight_strength) + (spotlight_strength + 0.08) * spot
+            b_arr = np.asarray(board_img, dtype=np.float32) * gain[..., None]
+            board_img = Image.fromarray(np.clip(b_arr, 0, 255).astype(np.uint8), mode="RGB")
+
         if zoom > 1.001:
             bsize = self.cfg.board_size
             crop_w, crop_h = bsize / zoom, bsize / zoom
-            if zoom_center_sq is not None:
+            if zoom_center_xy is not None:
+                cx, cy = zoom_center_xy
+            elif zoom_center_sq is not None:
                 zx, zy = _square_to_board_xy(zoom_center_sq, flip_board, self.sq_size)
                 cx, cy = zx + self.sq_size / 2, zy + self.sq_size / 2
                 # Snap gently toward active 4x4 quadrant center so viewers keep spatial orientation
@@ -760,6 +804,10 @@ class VideoRenderer:
             fdraw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=27, fill=(15, 23, 42, 220), outline=(56, 189, 248, 220), width=2)
             fdraw.text((self.cfg.width // 2, by + bh // 2), intro_badge_text, fill=(248, 250, 252, 255), font=self.font_pill, anchor="mm")
 
+        curr_zoom = 1.0
+        curr_cam_x = self.cfg.board_size / 2
+        curr_cam_y = self.cfg.board_size / 2
+
         try:
             for m in analysis.moves:
                 board_before = chess.Board(m.fen_before)
@@ -783,11 +831,20 @@ class VideoRenderer:
                             fdraw.rounded_rectangle([rx, ry, rx + rw, ry + rh], radius=24, fill=(239, 68, 68, 235), outline=(255, 255, 255, 230), width=3)
                             fdraw.text((self.cfg.width // 2, ry + rh // 2), roast_popup.upper(), fill=(255, 255, 255, 255), font=self.font_roast, anchor="mm")
 
+                    zx, zy = _square_to_board_xy(m.from_square, flip, self.sq_size)
+                    tx_cam = self.cfg.board_size * (0.28 if (zx + self.sq_size / 2) < self.cfg.board_size / 2 else 0.72)
+                    ty_cam = self.cfg.board_size * (0.28 if (zy + self.sq_size / 2) < self.cfg.board_size / 2 else 0.72)
                     for f in range(freeze_frames):
                         t = f / freeze_frames
+                        curr_zoom += (1.16 - curr_zoom) * 0.14
+                        curr_cam_x += (tx_cam - curr_cam_x) * 0.14
+                        curr_cam_y += (ty_cam - curr_cam_y) * 0.14
                         b_img = self._render_board_frame(
                             base_board, board_before, flip, prev_highlight,
                             puzzle_pulse=t, puzzle_sq=m.from_square,
+                            spotlight_sq=m.from_square, spotlight_strength=0.45,
+                            zoom=curr_zoom, zoom_center_xy=(curr_cam_x, curr_cam_y),
+                            perspective_taper=0.032 + 0.022 * ((curr_zoom - 1.0) / 0.25),
                         )
                         compose_and_write(b_img, m.eval_before_cp, m.chaos_active, board_before, m.move_number, overlay_fn=_draw_freeze_overlay)
 
@@ -796,6 +853,29 @@ class VideoRenderer:
                 if m.is_checkmate_approach:
                     defending_king_sq = board_after.king(board_after.turn)
 
+                focus_sq = defending_king_sq if defending_king_sq is not None else m.to_square
+                fx, fy = _square_to_board_xy(focus_sq, flip, self.sq_size)
+                fcx, fcy = fx + self.sq_size / 2, fy + self.sq_size / 2
+                if self.cfg.enable_smart_quadrant_zoom:
+                    qx = self.cfg.board_size * (0.28 if fcx < self.cfg.board_size / 2 else 0.72)
+                    qy = self.cfg.board_size * (0.28 if fcy < self.cfg.board_size / 2 else 0.72)
+                    fcx = 0.55 * qx + 0.45 * fcx
+                    fcy = 0.55 * qy + 0.45 * fcy
+
+                if m.is_checkmate_approach:
+                    target_zoom = 1.24
+                    spot_str = 0.48
+                elif m.camera_zoom_peak > 1.0:
+                    target_zoom = min(1.25, max(1.16, m.camera_zoom_peak))
+                    spot_str = 0.45
+                elif m.is_check or m.is_capture:
+                    target_zoom = 1.12
+                    spot_str = 0.34
+                else:
+                    target_zoom = 1.0
+                    fcx, fcy = self.cfg.board_size / 2, self.cfg.board_size / 2
+                    spot_str = 0.18
+
                 for f in range(move_frames):
                     t = (f + 1) / move_frames
                     # Spring-damped eval bar interpolation
@@ -803,16 +883,11 @@ class VideoRenderer:
                     curr_eval = int(curr_eval + (target_eval - curr_eval) * 0.35)
                     eval_flash = m.chaos_active or (m.eval_swing_cp >= 250 and t >= 0.4)
 
-                    zoom, zoom_sq = 1.0, None
-                    persp = 0.0
-                    if m.is_checkmate_approach:
-                        zoom = 1.0 + 0.16 * t
-                        zoom_sq = defending_king_sq
-                        persp = 0.025 * t
-                    elif m.camera_zoom_peak > 1.0:
-                        zoom = 1.0 + (m.camera_zoom_peak - 1.0) * math.sin(t * math.pi)
-                        zoom_sq = m.to_square
-                        persp = 0.028 * math.sin(t * math.pi)
+                    # Smooth zoom in / zoom out camera interpolation
+                    curr_zoom += (target_zoom - curr_zoom) * 0.22
+                    curr_cam_x += (fcx - curr_cam_x) * 0.22
+                    curr_cam_y += (fcy - curr_cam_y) * 0.22
+                    persp = 0.030 + 0.026 * min(1.0, max(0.0, (curr_zoom - 1.0) / 0.24))
 
                     shake_dx, shake_dy = 0, 0
                     if m.screen_shake and self.cfg.enable_shockwave_and_shake and f >= move_frames - 3:
@@ -834,7 +909,8 @@ class VideoRenderer:
                         shockwave_progress=sw_prog, shockwave_sq=m.to_square if sw_prog is not None else None,
                         check_king_sq=chk_k, checker_sq=chk_src,
                         telegraph_sq=m.telegraph_square, telegraph_pulse=tele_p,
-                        zoom=zoom, zoom_center_sq=zoom_sq, perspective_taper=persp,
+                        spotlight_sq=focus_sq, spotlight_strength=spot_str,
+                        zoom=curr_zoom, zoom_center_xy=(curr_cam_x, curr_cam_y), perspective_taper=persp,
                     )
                     ov = _draw_intro_hook_badge if elapsed_frames < intro_badge_frames else None
                     compose_and_write(b_img, curr_eval, eval_flash, board_after, m.move_number, dx=shake_dx, dy=shake_dy, overlay_fn=ov)
@@ -851,7 +927,9 @@ class VideoRenderer:
             end_frame_img = static_bg.copy()
             b_img = self._render_board_frame(
                 base_board, board_before, flip, prev_highlight,
+                spotlight_sq=final_king, spotlight_strength=0.45 if is_mate else 0.22,
                 zoom=final_zoom, zoom_center_sq=final_king,
+                perspective_taper=0.045 if is_mate else 0.032,
                 checkmate_king_sq=final_king,
             )
             end_frame_img.paste(b_img, (self.board_x, self.board_y))
