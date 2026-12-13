@@ -56,6 +56,64 @@ def get_youtube_service(cfg: AppConfig) -> Any:
     return build("youtube", "v3", credentials=creds)
 
 
+def extract_midgame_thumbnail(mp4_path: Path) -> tuple[Path | None, int]:
+    """Extract an in-between mid-game moving frame (~48% duration) as thumbnail JPEG."""
+    import subprocess
+
+    duration_sec = 24.0
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(mp4_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if probe.returncode == 0 and probe.stdout.strip():
+            duration_sec = float(probe.stdout.strip())
+    except Exception:
+        pass
+
+    mid_sec = max(1.0, min(max(1.5, duration_sec - 1.5), duration_sec * 0.48))
+    thumb_offset_ms = int(round(mid_sec * 1000))
+    thumb_path = mp4_path.with_suffix(".thumb.jpg")
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-y",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{mid_sec:.2f}",
+                "-i",
+                str(mp4_path),
+                "-vframes",
+                "1",
+                "-q:v",
+                "2",
+                str(thumb_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode == 0 and thumb_path.exists():
+            return thumb_path, thumb_offset_ms
+    except Exception:
+        pass
+    return None, thumb_offset_ms
+
+
 def upload_to_youtube(
     mp4_path: Path,
     meta: ViralMetadata,
@@ -67,6 +125,7 @@ def upload_to_youtube(
 
     from googleapiclient.http import MediaFileUpload
 
+    thumb_path, _ = extract_midgame_thumbnail(mp4_path)
     youtube = get_youtube_service(cfg)
     body = {
         "snippet": {
@@ -84,6 +143,15 @@ def upload_to_youtube(
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
     response = request.execute()
     video_id = response.get("id")
+
+    if video_id and thumb_path and thumb_path.exists():
+        try:
+            youtube.thumbnails().set(
+                videoId=video_id,
+                media_body=MediaFileUpload(str(thumb_path), mimetype="image/jpeg"),
+            ).execute()
+        except Exception as exc:
+            print(f"[uploader] YouTube custom thumbnail skipped: {exc}")
 
     if video_id and cfg.youtube_privacy == "public" and meta.engagement_question:
         try:
@@ -135,6 +203,7 @@ def upload_to_instagram(
 
     base_graph = "https://graph.facebook.com/v21.0"
     ig_id = _resolve_ig_user_id(cfg.ig_user_id, cfg.ig_access_token)
+    _, thumb_offset_ms = extract_midgame_thumbnail(mp4_path)
     container_id: str | None = None
     if presigned_url:
         init_resp = requests.post(
@@ -143,6 +212,7 @@ def upload_to_instagram(
                 "media_type": "REELS",
                 "video_url": presigned_url,
                 "caption": meta.instagram_caption,
+                "thumb_offset": str(thumb_offset_ms),
                 "access_token": cfg.ig_access_token,
             },
             timeout=30,
@@ -159,6 +229,7 @@ def upload_to_instagram(
                 "media_type": "REELS",
                 "upload_type": "resumable",
                 "caption": meta.instagram_caption,
+                "thumb_offset": str(thumb_offset_ms),
                 "access_token": cfg.ig_access_token,
             },
             timeout=30,
@@ -257,6 +328,7 @@ def upload_to_facebook(
 
     base_graph = "https://graph.facebook.com/v21.0"
     page_token = _resolve_fb_page_token(cfg.fb_page_id, cfg.fb_access_token)
+    _, thumb_offset_ms = extract_midgame_thumbnail(mp4_path)
     if presigned_url:
         resp = requests.post(
             f"{base_graph}/{cfg.fb_page_id}/videos",
@@ -264,6 +336,7 @@ def upload_to_facebook(
                 "file_url": presigned_url,
                 "title": meta.title,
                 "description": meta.instagram_caption or meta.description,
+                "thumb_offset": str(thumb_offset_ms),
                 "access_token": page_token,
             },
             timeout=60,
@@ -275,6 +348,7 @@ def upload_to_facebook(
                 data={
                     "title": meta.title,
                     "description": meta.instagram_caption or meta.description,
+                    "thumb_offset": str(thumb_offset_ms),
                     "access_token": page_token,
                 },
                 files={"source": f},

@@ -35,7 +35,7 @@ export async function GET() {
       .select("*, video:videos(id,game_id,title,video_genre,theme,status,opening_name)")
       .gte("schedule_date", today)
       .order("scheduled_for", { ascending: true })
-      .limit(10),
+      .limit(200),
     sb.from("videos").select("b2_size_bytes").not("b2_key", "is", null),
   ]);
 

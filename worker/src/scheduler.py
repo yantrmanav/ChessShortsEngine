@@ -77,15 +77,15 @@ def ensure_todays_schedule(db: SupabaseSync, auto_cfg: dict[str, Any]) -> list[d
     if len(existing) >= target_n:
         return existing
 
-    # High-engagement YT Shorts & IG Reels peak windows (Morning, Lunch, Evening, Prime Night)
+    # 6-hour spaced peak engagement windows (03:00 US/EU prime, 09:00 Morning, 15:00 Afternoon, 21:00 Night)
     if target_n == 4:
         peak_windows = [
-            (8 * 60 + 30, 9 * 60 + 30),    # 08:30 - 09:30 Morning commute
-            (12 * 60 + 30, 13 * 60 + 45),  # 12:30 - 13:45 Lunch break
-            (17 * 60 + 45, 19 * 60 + 0),   # 17:45 - 19:00 Evening rush
-            (20 * 60 + 45, 22 * 60 + 15),  # 20:45 - 22:15 Prime night scroll
+            (3 * 60, 3 * 60),
+            (9 * 60, 9 * 60),
+            (15 * 60, 15 * 60),
+            (21 * 60, 21 * 60),
         ]
-        chosen_mins = [rng.randint(w_start, w_end) for w_start, w_end in peak_windows]
+        chosen_mins = [w_start for w_start, _ in peak_windows]
     else:
         window_span = max(target_n * 15, end_min - start_min)
         bucket_size = window_span / target_n
@@ -133,6 +133,83 @@ def ensure_todays_schedule(db: SupabaseSync, auto_cfg: dict[str, Any]) -> list[d
     return existing + rows_to_insert
 
 
+def schedule_all_ready_videos(db: SupabaseSync, auto_cfg: dict[str, Any]) -> int:
+    """Schedule all unscheduled ready videos at 6-hour peak slots, alternating Blue/Green themes."""
+    if not db.enabled:
+        return 0
+
+    tz_name = str(auto_cfg.get("timezone") or "Asia/Kolkata")
+    tz = ZoneInfo(tz_name)
+    now_local = datetime.now(tz)
+
+    ready_videos = db.get_ready_videos(limit=500)
+    if not ready_videos:
+        return 0
+
+    sched_rows = (
+        db.client.table("daily_schedule")
+        .select("schedule_date,slot_index,scheduled_for,video_id,status")
+        .order("scheduled_for", desc=True)
+        .limit(1000)
+        .execute()
+    ).data or []
+    already_scheduled_ids = {r["video_id"] for r in sched_rows if r.get("video_id")}
+    unscheduled = [v for v in ready_videos if v["id"] not in already_scheduled_ids]
+    if not unscheduled:
+        return 0
+
+    # Determine next 6-hour peak slot (03:00, 09:00, 15:00, 21:00 local)
+    peak_hours = (3, 9, 15, 21)
+    if sched_rows:
+        last_dt = datetime.fromisoformat(str(sched_rows[0]["scheduled_for"]).replace("Z", "+00:00")).astimezone(tz)
+        cursor = max(now_local + timedelta(minutes=15), last_dt + timedelta(hours=6))
+    else:
+        cursor = now_local + timedelta(minutes=15)
+
+    # Snap cursor forward to the next 6h peak hour
+    aligned_hour = next((h for h in peak_hours if h > cursor.hour or (h == cursor.hour and cursor.minute == 0)), None)
+    if aligned_hour is None:
+        cursor = (cursor + timedelta(days=1)).replace(hour=3, minute=0, second=0, microsecond=0)
+    else:
+        cursor = cursor.replace(hour=aligned_hour, minute=0, second=0, microsecond=0)
+
+    # Start alternating opposite to the most recent published/scheduled theme (last published was Blue -> next Green)
+    blues = [v for v in unscheduled if v.get("theme") == "Midnight Indigo"]
+    greens = [v for v in unscheduled if v.get("theme") != "Midnight Indigo"]
+    want_blue = False  # Alternate after Midnight Indigo
+    ordered: list[dict[str, Any]] = []
+    while blues or greens:
+        if want_blue and blues:
+            ordered.append(blues.pop(0))
+        elif not want_blue and greens:
+            ordered.append(greens.pop(0))
+        elif blues:
+            ordered.append(blues.pop(0))
+        elif greens:
+            ordered.append(greens.pop(0))
+        want_blue = not want_blue
+
+    to_upsert: list[dict[str, Any]] = []
+    for vid in ordered:
+        slot_index = peak_hours.index(cursor.hour) + 1 if cursor.hour in peak_hours else 1
+        to_upsert.append(
+            {
+                "schedule_date": cursor.strftime("%Y-%m-%d"),
+                "slot_index": slot_index,
+                "scheduled_for": cursor.astimezone(timezone.utc).isoformat(),
+                "video_id": vid["id"],
+                "status": "scheduled",
+            }
+        )
+        cursor = cursor + timedelta(hours=6)
+
+    for i in range(0, len(to_upsert), 200):
+        db.client.table("daily_schedule").upsert(
+            to_upsert[i : i + 200], on_conflict="schedule_date,slot_index"
+        ).execute()
+    return len(to_upsert)
+
+
 def process_due_schedules(
     cfg: AppConfig,
     state: StateManager,
@@ -143,8 +220,18 @@ def process_due_schedules(
     if not db.enabled or not auto_cfg.get("master_autopilot_enabled", True):
         return 0
 
-    slots = ensure_todays_schedule(db, auto_cfg)
+    ensure_todays_schedule(db, auto_cfg)
+    schedule_all_ready_videos(db, auto_cfg)
     now_utc = datetime.now(timezone.utc)
+    slots = (
+        db.client.table("daily_schedule")
+        .select("*")
+        .eq("status", "scheduled")
+        .lte("scheduled_for", now_utc.isoformat())
+        .order("scheduled_for", desc=False)
+        .limit(5)
+        .execute()
+    ).data or []
     published_count = 0
 
     yt_auto = bool(auto_cfg.get("youtube_auto_publish", True))
