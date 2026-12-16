@@ -367,10 +367,13 @@ class SupabaseSync:
         if not self.client:
             return
         try:
-            if not payload.get("platform") and payload.get("game_id"):
-                gid = str(payload["game_id"])
+            gid = str(payload.get("game_id") or "")
+            if not payload.get("platform") and gid:
                 payload["platform"] = "lichess" if gid.startswith("lichess_") else "chesscom"
             payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+            if gid and "title" not in payload:
+                self.client.table("videos").update(payload).eq("game_id", gid).execute()
+                return
             self.client.table("videos").upsert(payload, on_conflict="game_id").execute()
         except Exception as exc:
             print(f"[db_sync] upsert_video failed: {exc}")

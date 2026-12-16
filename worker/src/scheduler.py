@@ -183,8 +183,8 @@ def schedule_all_ready_videos(
     if not unscheduled:
         return 0
 
-    # Peak 6-hour cadence: 00:00, 06:00, 12:00, 18:00 (starts cleanly with 12:00 PM IST peak)
-    peak_hours = (0, 6, 12, 18)
+    # Peak 6-hour global engagement windows (03:00 US/EU prime, 09:00 Morning, 15:00 Afternoon, 21:00 Night IST)
+    peak_hours = (3, 9, 15, 21)
     if first_slot_local is not None:
         cursor = first_slot_local.astimezone(tz)
     elif sched_rows:
@@ -192,14 +192,14 @@ def schedule_all_ready_videos(
         cursor = max(now_local + timedelta(minutes=2), last_dt + timedelta(hours=6))
         aligned_hour = next((h for h in peak_hours if h >= cursor.hour and (h > cursor.hour or cursor.minute == 0)), None)
         if aligned_hour is None:
-            cursor = (cursor + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            cursor = (cursor + timedelta(days=1)).replace(hour=3, minute=0, second=0, microsecond=0)
         else:
             cursor = cursor.replace(hour=aligned_hour, minute=0, second=0, microsecond=0)
     else:
         cursor = now_local.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
         aligned_hour = next((h for h in peak_hours if h >= cursor.hour), None)
         if aligned_hour is None:
-            cursor = (cursor + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            cursor = (cursor + timedelta(days=1)).replace(hour=3, minute=0, second=0, microsecond=0)
         else:
             cursor = cursor.replace(hour=aligned_hour, minute=0, second=0, microsecond=0)
 
@@ -222,7 +222,7 @@ def schedule_all_ready_videos(
     to_insert: list[dict[str, Any]] = []
     for vid in ordered:
         d_str = cursor.strftime("%Y-%m-%d")
-        slot_index = (cursor.hour // 6) + 1
+        slot_index = peak_hours.index(cursor.hour) + 1 if cursor.hour in peak_hours else ((cursor.hour // 6) + 1)
         while (d_str, slot_index) in used_keys:
             slot_index += 1
         used_keys.add((d_str, slot_index))
@@ -364,20 +364,49 @@ def process_due_schedules(
     db: SupabaseSync,
     auto_cfg: dict[str, Any],
 ) -> int:
-    """Publish any due scheduled slots when master_autopilot_enabled is true."""
+    """Publish strictly 1 due slot per 6h peak window (with 4h anti-burst cooldown)."""
     if not db.enabled or not auto_cfg.get("master_autopilot_enabled", True):
         return 0
 
-    schedule_all_ready_videos(db, auto_cfg)
-    pre_schedule_yt_fb_horizon(cfg, db, auto_cfg, max_per_run=2)
     now_utc = datetime.now(timezone.utc)
+    stale_cutoff = (now_utc - timedelta(hours=4)).isoformat()
+
+    # Retire stale overdue slots (>4h behind) so missed ticks NEVER dump 4 videos at once
+    try:
+        db.client.table("daily_schedule").update({"status": "skipped"}).eq("status", "scheduled").lt("scheduled_for", stale_cutoff).execute()
+    except Exception:
+        pass
+
+    schedule_all_ready_videos(db, auto_cfg)
+
+    # Anti-burst cooldown: never publish two scheduled slots within 4 hours of each other
+    try:
+        last_pub = (
+            db.client.table("daily_schedule")
+            .select("published_at")
+            .eq("status", "published")
+            .not_.is_("published_at", "null")
+            .order("published_at", desc=True)
+            .limit(1)
+            .execute()
+        ).data or []
+        if last_pub:
+            last_dt = datetime.fromisoformat(str(last_pub[0]["published_at"]).replace("Z", "+00:00"))
+            if (now_utc - last_dt).total_seconds() < 4 * 3600:
+                print(f"[scheduler] Cooldown active ({last_dt.isoformat()}); skipping immediate publish.")
+                pre_schedule_yt_fb_horizon(cfg, db, auto_cfg, max_per_run=4)
+                return 0
+    except Exception:
+        pass
+
     slots = (
         db.client.table("daily_schedule")
         .select("*")
         .eq("status", "scheduled")
+        .gte("scheduled_for", stale_cutoff)
         .lte("scheduled_for", now_utc.isoformat())
         .order("scheduled_for", desc=False)
-        .limit(5)
+        .limit(1)
         .execute()
     ).data or []
     published_count = 0
@@ -443,4 +472,5 @@ def process_due_schedules(
         state.increment_uploads_today()
         published_count += 1
 
+    pre_schedule_yt_fb_horizon(cfg, db, auto_cfg, max_per_run=4)
     return published_count

@@ -272,12 +272,20 @@ def _process_requested_upload(
     from src.metadata_gen import ViralMetadata
 
     game_id = row["game_id"]
+    # Clear upload_requested immediately so a transient failure never loops duplicate uploads
+    db.upsert_video({"game_id": game_id, "upload_requested": False})
+
     mp4_path = cfg.output_path / f"{_safe_slug(game_id)}.mp4"
-    if not mp4_path.exists() and row.get("video_url"):
-        mp4_path.parent.mkdir(parents=True, exist_ok=True)
-        r = _req.get(row["video_url"], timeout=60)
-        r.raise_for_status()
-        mp4_path.write_bytes(r.content)
+    presigned = None
+    if row.get("b2_key"):
+        presigned = db.generate_b2_presigned_url(row["b2_key"], expires_in=3600)
+    if not mp4_path.exists():
+        dl_url = presigned or row.get("video_url")
+        if dl_url:
+            mp4_path.parent.mkdir(parents=True, exist_ok=True)
+            r = _req.get(dl_url, timeout=60)
+            r.raise_for_status()
+            mp4_path.write_bytes(r.content)
 
     if not mp4_path.exists():
         raise FileNotFoundError(f"No local MP4 or video_url for {game_id}")
@@ -294,17 +302,25 @@ def _process_requested_upload(
         engagement_question=row.get("engagement_question", ""),
         source="db",
     )
-    upload_res = upload_video(mp4_path, meta, cfg)
+    upload_res = upload_video(
+        mp4_path,
+        meta,
+        cfg,
+        presigned_url=presigned,
+        skip_yt=bool(row.get("youtube_video_id")),
+        skip_ig=bool(row.get("instagram_media_id")),
+        skip_fb=bool(row.get("facebook_video_id")),
+    )
     db.upsert_video(
         {
             "game_id": game_id,
             "youtube_video_id": upload_res.youtube_video_id or row.get("youtube_video_id"),
             "instagram_media_id": upload_res.instagram_media_id or row.get("instagram_media_id"),
             "facebook_video_id": upload_res.facebook_video_id or row.get("facebook_video_id"),
-            "status": upload_res.status,
+            "status": upload_res.status if (upload_res.youtube_video_id or upload_res.instagram_media_id or upload_res.facebook_video_id) else row.get("status", "ready"),
             "upload_requested": False,
             "published_at": datetime.now(timezone.utc).isoformat()
-            if upload_res.status in {"Private/Draft", "Published"}
+            if (upload_res.youtube_video_id or upload_res.instagram_media_id or upload_res.facebook_video_id)
             else row.get("published_at"),
         }
     )
@@ -400,7 +416,7 @@ def run_live_cycle(
                         "opening_name": g.opening_name,
                         "eco_code": g.eco_code,
                         "theme": "Midnight Indigo" if (i % 2 == 0) else "Emerald Obsidian",
-                        "title": f"{g.opening_name} ({g.time_control}) #Shorts",
+                        "title": f"{g.opening_name} ({g.format_pill}) #Shorts"[:55],
                         "description": "#chess #chessshorts #checkmate",
                         "tags": ["chess", "chess shorts", "checkmate"],
                         "instagram_caption": "",

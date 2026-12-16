@@ -2,8 +2,8 @@ name: ChessShortsEngine 24/7 Worker
 
 on:
   schedule:
-    # Runs every 7 minutes 24/7 on GitHub's free Ubuntu runners
-    - cron: "*/7 * * * *"
+    # Hourly GitHub cron (paired with cron-job.org /api/worker/trigger pings for exact 6h publishing)
+    - cron: "0 */1 * * *"
   workflow_dispatch:
 
 concurrency:

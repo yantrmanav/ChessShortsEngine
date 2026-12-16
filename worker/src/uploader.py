@@ -327,16 +327,77 @@ def upload_to_facebook(
     presigned_url: str | None = None,
     scheduled_publish_time: int | None = None,
 ) -> str | None:
-    """Publish Reel/Short video to Facebook Page (requires pages_manage_posts)."""
+    """Publish native Facebook Reel via /{page_id}/video_reels (high Reels-feed reach)."""
     if not cfg.enable_facebook_upload or not cfg.fb_page_id or not cfg.fb_access_token:
         return None
 
     base_graph = "https://graph.facebook.com/v21.0"
     page_token = _resolve_fb_page_token(cfg.fb_page_id, cfg.fb_access_token)
     _, thumb_offset_ms = extract_midgame_thumbnail(mp4_path)
+    desc_text = meta.instagram_caption or meta.description
+
+    # 1. Try native Facebook Reels 3-step API (/{page_id}/video_reels)
+    try:
+        start_resp = requests.post(
+            f"{base_graph}/{cfg.fb_page_id}/video_reels",
+            data={"upload_phase": "start", "access_token": page_token},
+            timeout=20,
+        )
+        if start_resp.ok:
+            s_data = start_resp.json()
+            fb_video_id = str(s_data["video_id"])
+            upload_url = str(s_data["upload_url"])
+
+            if presigned_url:
+                up_resp = requests.post(
+                    upload_url,
+                    headers={"Authorization": f"OAuth {page_token}", "file_url": presigned_url},
+                    timeout=90,
+                )
+            else:
+                file_size = os.path.getsize(mp4_path)
+                with open(mp4_path, "rb") as f:
+                    up_resp = requests.post(
+                        upload_url,
+                        headers={
+                            "Authorization": f"OAuth {page_token}",
+                            "offset": "0",
+                            "file_size": str(file_size),
+                        },
+                        data=f,
+                        timeout=120,
+                    )
+
+            if up_resp.ok:
+                finish_data: dict[str, Any] = {
+                    "upload_phase": "finish",
+                    "video_id": fb_video_id,
+                    "title": meta.title,
+                    "description": desc_text,
+                    "access_token": page_token,
+                }
+                if scheduled_publish_time is not None:
+                    finish_data["video_state"] = "SCHEDULED"
+                    finish_data["scheduled_publish_time"] = str(scheduled_publish_time)
+                else:
+                    finish_data["video_state"] = "PUBLISHED"
+                fin_resp = requests.post(
+                    f"{base_graph}/{cfg.fb_page_id}/video_reels",
+                    data=finish_data,
+                    timeout=30,
+                )
+                if fin_resp.ok and fin_resp.json().get("success", True):
+                    return fb_video_id
+                print(f"[uploader] FB Reels finish warning ({fin_resp.status_code}: {fin_resp.text}); falling back to /videos")
+            else:
+                print(f"[uploader] FB Reels upload warning ({up_resp.status_code}: {up_resp.text}); falling back to /videos")
+    except Exception as exc:
+        print(f"[uploader] FB Reels warning ({exc}); falling back to /videos")
+
+    # 2. Fallback to standard /{page_id}/videos
     common_data: dict[str, Any] = {
         "title": meta.title,
-        "description": meta.instagram_caption or meta.description,
+        "description": desc_text,
         "thumb_offset": str(thumb_offset_ms),
         "access_token": page_token,
     }
