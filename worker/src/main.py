@@ -29,7 +29,7 @@ from src.fetcher import (
 from src.metadata_gen import generate_metadata
 from src.notifier import send_render_notification
 from src.renderer import VideoRenderer
-from src.scheduler import process_due_schedules
+from src.scheduler import process_due_schedules, sync_missing_platforms
 from src.state import StateManager
 from src.uploader import UploadResult, upload_video
 
@@ -390,8 +390,10 @@ def run_live_cycle(
                 except Exception as exc:
                     print(f"[upload_queue] Failed {req_row.get('game_id')}: {exc}")
 
-        # 1b. Auto-delete B2 files 30h after publishing across ALL 3 platforms (YT + IG + FB)
-        db.cleanup_published_b2(min_age_hours=30.0)
+        # 1b. Backfill any missing YT/IG/FB platforms & immediately delete from B2 once all 3 confirmed
+        if not no_upload:
+            sync_missing_platforms(cfg, db, auto_cfg, max_per_run=4)
+        db.cleanup_published_b2(min_age_hours=0.0)
 
         # Check Dashboard Pause/Resume Rendering toggle + 9.2 GB B2 free-tier safety guard
         rendering_paused = bool(auto_cfg.get("rendering_paused", False))
@@ -483,8 +485,10 @@ def run_live_cycle(
         if not no_upload:
             process_due_schedules(cfg, state, db, auto_cfg)
 
-        # 4b. Auto-delete B2 files 30h after publishing across ALL 3 platforms (YT + IG + FB)
-        db.cleanup_published_b2(min_age_hours=30.0)
+        # 4b. Auto-delete B2 files immediately once ALL 3 platforms (YT + IG + FB) are published
+        if not no_upload:
+            sync_missing_platforms(cfg, db, auto_cfg, max_per_run=2)
+        db.cleanup_published_b2(min_age_hours=0.0)
 
         # 5. GM Fallback Feed if user hasn't played in 24h, queue is empty, and not paused
         if (

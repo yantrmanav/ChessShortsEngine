@@ -293,20 +293,19 @@ export default function DashboardPage() {
   };
 
   const handlePruneB2 = async () => {
-    const all3Older30h = videos.filter(
+    const all3ReadyToPrune = videos.filter(
       (v) =>
         v.b2_key &&
+        ["published", "Published"].includes(v.status) &&
         v.youtube_video_id &&
         v.instagram_media_id &&
-        v.facebook_video_id &&
-        v.published_at &&
-        Date.now() - new Date(v.published_at).getTime() >= 30 * 3600 * 1000
+        v.facebook_video_id
     ).length;
     const msg =
-      all3Older30h > 0
-        ? `Delete ${all3Older30h} B2 file(s) already published to ALL 3 platforms (YT+IG+FB) for >=30 hours?`
-        : "No B2 files have been published on all 3 platforms (YT+IG+FB) for >=30h yet. Check individual YT/IG/FB badges in Video Library or use Free B2 on specific rows.";
-    if (all3Older30h === 0) {
+      all3ReadyToPrune > 0
+        ? `Delete ${all3ReadyToPrune} B2 file(s) already published to ALL 3 platforms (YT+IG+FB)? (Keeps videos live on YT/IG/FB & analytics in Supabase)`
+        : "No B2 files are confirmed published on all 3 platforms (YT+IG+FB) yet. Partially-published videos are retained until all 3 platforms complete.";
+    if (all3ReadyToPrune === 0) {
       showToast(msg, false);
       return;
     }
@@ -316,12 +315,12 @@ export default function DashboardPage() {
       const res = await fetch("/api/b2/prune", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "all3_30h" }),
+        body: JSON.stringify({ mode: "all3" }),
       });
       const json = await res.json();
       if (res.ok) {
         showToast(
-          `Pruned ${json.pruned} B2 video(s) (YT+IG+FB >=30h). Kept ${json.skipped_not_all3 || 0} missing a platform & ${json.skipped_under_30h || 0} under 30h.`
+          `Pruned ${json.pruned} B2 video(s) confirmed across YT+IG+FB. Kept ${json.skipped_not_all3 || 0} still missing a platform.`
         );
         await refreshData();
       } else {

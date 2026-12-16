@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
   } catch {
     body = {};
   }
-  const mode = body.mode || "all3_30h";
+  const mode = body.mode || "all3";
 
   const client = new S3Client({
     endpoint,

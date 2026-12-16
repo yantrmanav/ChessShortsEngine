@@ -328,6 +328,7 @@ def pre_schedule_yt_fb_horizon(
             continue
 
         updates: dict[str, Any] = {}
+        yt_blocked = False
         if need_yt:
             try:
                 yt_id = upload_to_youtube(mp4_path, meta, cfg, publish_at=sched_iso)
@@ -338,10 +339,12 @@ def pre_schedule_yt_fb_horizon(
                 err_s = str(exc)
                 print(f"[pre_schedule] YT failed for {video_row['game_id']}: {err_s}")
                 if any(tok in err_s for tok in ("quotaExceeded", "Quota exceeded", "rateLimitExceeded", "uploadLimitExceeded")):
-                    need_yt = False  # Stop retrying YT in this loop; keep FB pre-scheduling
+                    yt_blocked = True
                     cfg.enable_youtube_upload = False
+                    # Do not pre-schedule FB alone when YT is blocked; let due-slot publish keep all 3 in sync
+                    break
 
-        if need_fb:
+        if need_fb and not yt_blocked:
             try:
                 fb_id = upload_to_facebook(mp4_path, meta, cfg, presigned_url=presigned, scheduled_publish_time=sched_unix)
                 if fb_id:
@@ -356,6 +359,70 @@ def pre_schedule_yt_fb_horizon(
             scheduled_count += 1
 
     return scheduled_count
+
+
+def sync_missing_platforms(
+    cfg: AppConfig,
+    db: SupabaseSync,
+    auto_cfg: dict[str, Any],
+    max_per_run: int = 4,
+) -> int:
+    """Backfill missing YT/IG/FB uploads on published videos so all 3 platforms have every video."""
+    if not db.enabled:
+        return 0
+
+    rows = db.get_partially_published_with_b2(limit=max_per_run * 2)
+    if not rows:
+        return 0
+
+    yt_auto = bool(auto_cfg.get("youtube_auto_publish", True))
+    ig_auto = bool(auto_cfg.get("instagram_auto_publish", True))
+    cfg.youtube_privacy = "public" if yt_auto else "private"
+    cfg.enable_instagram_publish = ig_auto
+
+    synced = 0
+    for row in rows:
+        if synced >= max_per_run:
+            break
+        has_yt = bool(row.get("youtube_video_id"))
+        has_ig = bool(row.get("instagram_media_id"))
+        has_fb = bool(row.get("facebook_video_id"))
+        if has_yt and has_ig and has_fb:
+            continue
+
+        mp4_path, presigned, meta = _prepare_mp4_and_meta(cfg, db, row)
+        if not mp4_path:
+            continue
+
+        tried_yt = not has_yt and cfg.enable_youtube_upload
+        up = upload_video(
+            mp4_path,
+            meta,
+            cfg,
+            presigned_url=presigned,
+            skip_yt=has_yt or not cfg.enable_youtube_upload,
+            skip_ig=has_ig or not cfg.enable_instagram_upload,
+            skip_fb=has_fb or not cfg.enable_facebook_upload,
+        )
+        if tried_yt and not up.youtube_video_id:
+            # YouTube upload failed (likely daily limit/quota); avoid retrying YT in remaining rows this run
+            cfg.enable_youtube_upload = False
+        updates: dict[str, Any] = {}
+        if up.youtube_video_id:
+            updates["youtube_video_id"] = up.youtube_video_id
+        if up.instagram_media_id:
+            updates["instagram_media_id"] = up.instagram_media_id
+        if up.facebook_video_id:
+            updates["facebook_video_id"] = up.facebook_video_id
+        if updates:
+            updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+            db.client.table("videos").update(updates).eq("game_id", row["game_id"]).execute()
+            synced += 1
+            print(f"[sync_platforms] Backfilled {row['game_id']}: {list(updates.keys())}")
+
+    if synced > 0:
+        db.cleanup_published_b2(min_age_hours=0.0)
+    return synced
 
 
 def process_due_schedules(

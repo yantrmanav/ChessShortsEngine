@@ -162,18 +162,18 @@ class SupabaseSync:
             print(f"[db_sync] B2 delete failed: {exc}")
             return False
 
-    def cleanup_published_b2(self, min_age_hours: float = 30.0) -> int:
-        """Delete B2 files ONLY when published to ALL 3 platforms (YT+IG+FB) and >=30h old."""
+    def cleanup_published_b2(self, min_age_hours: float = 0.0) -> int:
+        """Delete B2 files strictly ONLY when published to ALL 3 platforms (YT+IG+FB)."""
         if not self.client:
             return 0
         from datetime import timedelta
 
-        cutoff_iso = (datetime.now(timezone.utc) - timedelta(hours=min_age_hours)).isoformat()
+        cutoff_iso = (datetime.now(timezone.utc) - timedelta(hours=max(0.0, min_age_hours))).isoformat()
         deleted = 0
         offset = 0
         while True:
             try:
-                res = (
+                q = (
                     self.client.table("videos")
                     .select("id,game_id,b2_key,youtube_video_id,instagram_media_id,facebook_video_id,published_at,status")
                     .in_("status", ["published", "Published"])
@@ -181,10 +181,10 @@ class SupabaseSync:
                     .not_.is_("youtube_video_id", "null")
                     .not_.is_("instagram_media_id", "null")
                     .not_.is_("facebook_video_id", "null")
-                    .lte("published_at", cutoff_iso)
-                    .range(offset, offset + 499)
-                    .execute()
                 )
+                if min_age_hours > 0:
+                    q = q.lte("published_at", cutoff_iso)
+                res = q.range(offset, offset + 499).execute()
             except Exception as exc:
                 print(f"[cleanup_b2] Query failed: {exc}")
                 break
@@ -216,8 +216,28 @@ class SupabaseSync:
                 break
             offset += 500
         if deleted:
-            print(f"[cleanup_b2] Auto-deleted {deleted} B2 video(s) published >= {min_age_hours}h across YT+IG+FB.")
+            print(f"[cleanup_b2] Deleted {deleted} B2 video(s) confirmed across YT+IG+FB.")
         return deleted
+
+    def get_partially_published_with_b2(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Find published rows that still have a B2 MP4 and are missing YT, IG, or FB."""
+        if not self.client:
+            return []
+        try:
+            res = (
+                self.client.table("videos")
+                .select("*")
+                .in_("status", ["published", "Published"])
+                .not_.is_("b2_key", "null")
+                .or_("youtube_video_id.is.null,instagram_media_id.is.null,facebook_video_id.is.null")
+                .order("published_at", desc=True)
+                .limit(limit)
+                .execute()
+            )
+            return res.data or []
+        except Exception as exc:
+            print(f"[db_sync] get_partially_published_with_b2 failed: {exc}")
+            return []
 
     def get_b2_total_bytes(self) -> int:
         if not self.client:
