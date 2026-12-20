@@ -328,7 +328,6 @@ def pre_schedule_yt_fb_horizon(
             continue
 
         updates: dict[str, Any] = {}
-        yt_blocked = False
         if need_yt:
             try:
                 yt_id = upload_to_youtube(mp4_path, meta, cfg, publish_at=sched_iso)
@@ -336,15 +335,12 @@ def pre_schedule_yt_fb_horizon(
                     updates["youtube_video_id"] = yt_id
                     print(f"[pre_schedule] YT scheduled {video_row['game_id']} -> {yt_id} at {sched_iso}")
             except Exception as exc:
-                err_s = str(exc)
-                print(f"[pre_schedule] YT failed for {video_row['game_id']}: {err_s}")
-                if any(tok in err_s for tok in ("quotaExceeded", "Quota exceeded", "rateLimitExceeded", "uploadLimitExceeded")):
-                    yt_blocked = True
-                    cfg.enable_youtube_upload = False
-                    # Do not pre-schedule FB alone when YT is blocked; let due-slot publish keep all 3 in sync
-                    break
+                print(f"[pre_schedule] YT failed for {video_row['game_id']}: {exc}")
+                cfg.enable_youtube_upload = False
+                # Do not pre-schedule FB alone when YT is unavailable; keep all 3 platforms aligned
+                break
 
-        if need_fb and not yt_blocked:
+        if need_fb and (not need_yt or updates.get("youtube_video_id")):
             try:
                 fb_id = upload_to_facebook(mp4_path, meta, cfg, presigned_url=presigned, scheduled_publish_time=sched_unix)
                 if fb_id:
@@ -365,7 +361,7 @@ def sync_missing_platforms(
     cfg: AppConfig,
     db: SupabaseSync,
     auto_cfg: dict[str, Any],
-    max_per_run: int = 4,
+    max_per_run: int = 1,
 ) -> int:
     """Backfill missing YT/IG/FB uploads on published videos so all 3 platforms have every video."""
     if not db.enabled:
@@ -431,22 +427,46 @@ def process_due_schedules(
     db: SupabaseSync,
     auto_cfg: dict[str, Any],
 ) -> int:
-    """Publish strictly 1 due slot per 6h peak window (with 4h anti-burst cooldown)."""
+    """Publish strictly 1 due slot per 6h peak window (with 4h anti-burst cooldown and 12h catch-up)."""
     if not db.enabled or not auto_cfg.get("master_autopilot_enabled", True):
         return 0
 
     now_utc = datetime.now(timezone.utc)
-    stale_cutoff = (now_utc - timedelta(hours=4)).isoformat()
+    catchup_cutoff = (now_utc - timedelta(hours=12)).isoformat()
 
-    # Retire stale overdue slots (>4h behind) so missed ticks NEVER dump 4 videos at once
+    # Handle slots older than 12h without abandoning IG/B2:
+    # - If already posted natively on YT/FB, mark published so sync_missing_platforms backfills IG
+    # - If never uploaded anywhere, reset its video to ready & let schedule_all_ready_videos re-slot it
     try:
-        db.client.table("daily_schedule").update({"status": "skipped"}).eq("status", "scheduled").lt("scheduled_for", stale_cutoff).execute()
-    except Exception:
-        pass
+        old_due = (
+            db.client.table("daily_schedule")
+            .select("id,video_id,scheduled_for")
+            .eq("status", "scheduled")
+            .lt("scheduled_for", catchup_cutoff)
+            .execute()
+        ).data or []
+        for s_row in old_due:
+            v_id = s_row.get("video_id")
+            v_data = None
+            if v_id:
+                vres = db.client.table("videos").select("id,youtube_video_id,instagram_media_id,facebook_video_id,status").eq("id", v_id).limit(1).execute()
+                v_data = vres.data[0] if vres.data else None
+            if v_data and (v_data.get("youtube_video_id") or v_data.get("facebook_video_id") or v_data.get("instagram_media_id")):
+                db.client.table("daily_schedule").update(
+                    {"status": "published", "published_at": s_row["scheduled_for"]}
+                ).eq("id", s_row["id"]).execute()
+                if str(v_data.get("status") or "").lower() != "published":
+                    db.client.table("videos").update(
+                        {"status": "published", "published_at": s_row["scheduled_for"], "updated_at": now_utc.isoformat()}
+                    ).eq("id", v_data["id"]).execute()
+            else:
+                db.client.table("daily_schedule").delete().eq("id", s_row["id"]).execute()
+    except Exception as exc:
+        print(f"[scheduler] Old slot reconciliation warning: {exc}")
 
     schedule_all_ready_videos(db, auto_cfg)
 
-    # Anti-burst cooldown: never publish two scheduled slots within 4 hours of each other
+    # Anti-burst cooldown: never publish two scheduled slots within 3.5 hours of each other
     try:
         last_pub = (
             db.client.table("daily_schedule")
@@ -459,7 +479,7 @@ def process_due_schedules(
         ).data or []
         if last_pub:
             last_dt = datetime.fromisoformat(str(last_pub[0]["published_at"]).replace("Z", "+00:00"))
-            if (now_utc - last_dt).total_seconds() < 4 * 3600:
+            if (now_utc - last_dt).total_seconds() < 3.5 * 3600:
                 print(f"[scheduler] Cooldown active ({last_dt.isoformat()}); skipping immediate publish.")
                 pre_schedule_yt_fb_horizon(cfg, db, auto_cfg, max_per_run=4)
                 return 0
@@ -470,7 +490,7 @@ def process_due_schedules(
         db.client.table("daily_schedule")
         .select("*")
         .eq("status", "scheduled")
-        .gte("scheduled_for", stale_cutoff)
+        .gte("scheduled_for", catchup_cutoff)
         .lte("scheduled_for", now_utc.isoformat())
         .order("scheduled_for", desc=False)
         .limit(1)

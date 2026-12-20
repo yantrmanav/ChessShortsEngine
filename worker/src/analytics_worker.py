@@ -30,9 +30,15 @@ def _fetch_instagram_stats(media_id: str, access_token: str) -> dict[str, int]:
     url = f"https://graph.facebook.com/v21.0/{media_id}/insights"
     resp = requests.get(
         url,
-        params={"metric": "plays,likes,shares,comments", "access_token": access_token},
+        params={"metric": "views,likes,shares,comments", "access_token": access_token},
         timeout=15,
     )
+    if resp.status_code != 200:
+        resp = requests.get(
+            url,
+            params={"metric": "plays,likes,shares,comments", "access_token": access_token},
+            timeout=15,
+        )
     if resp.status_code != 200:
         return {}
     out: dict[str, int] = {}
@@ -40,8 +46,8 @@ def _fetch_instagram_stats(media_id: str, access_token: str) -> dict[str, int]:
         name = item.get("name")
         vals = item.get("values", [])
         val = int(vals[0].get("value", 0)) if vals else 0
-        if name == "plays":
-            out["views"] = val
+        if name in {"views", "plays"}:
+            out["views"] = max(out.get("views", 0), val)
         elif name in {"likes", "shares", "comments"}:
             out[name] = val
     return out
@@ -109,15 +115,19 @@ def run_analytics_sync(cfg: AppConfig, db: SupabaseSync) -> None:
             except Exception as exc:
                 print(f"[analytics] IG stats error for {ig_id}: {exc}")
 
-        eng_rate = round((total_likes + total_comments + total_shares) / max(total_views, 1), 4)
+        final_views = total_views if (youtube or not yt_id) else max(int(row.get("views") or 0), total_views)
+        final_likes = total_likes if (youtube or not yt_id) else max(int(row.get("likes") or 0), total_likes)
+        final_shares = total_shares if (youtube or not yt_id) else max(int(row.get("shares") or 0), total_shares)
+        final_comments = total_comments if (youtube or not yt_id) else max(int(row.get("comments") or 0), total_comments)
+        eng_rate = round((final_likes + final_comments + final_shares) / max(final_views, 1), 4)
         db.update_metrics(
             row["game_id"],
             row.get("id"),
             {
-                "views": total_views,
-                "likes": total_likes,
-                "shares": total_shares,
-                "comments": total_comments,
+                "views": final_views,
+                "likes": final_likes,
+                "shares": final_shares,
+                "comments": final_comments,
                 "engagement_rate": eng_rate,
             },
         )
@@ -126,9 +136,9 @@ def run_analytics_sync(cfg: AppConfig, db: SupabaseSync) -> None:
         if (
             youtube
             and yt_id
-            and row.get("status") == "Published"
+            and str(row.get("status") or "").lower() == "published"
             and not row.get("title_refreshed")
-            and total_views < 500
+            and final_views < 500
             and row.get("published_at")
         ):
             try:

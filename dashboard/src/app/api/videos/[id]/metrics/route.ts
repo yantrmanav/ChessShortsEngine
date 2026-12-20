@@ -24,13 +24,13 @@ export async function POST(
   const igToken = (process.env.IG_ACCESS_TOKEN || "").trim();
   if (video.instagram_media_id && igToken) {
     try {
-      const url = `https://graph.facebook.com/v21.0/${video.instagram_media_id}/insights?metric=plays,likes,shares,comments&access_token=${encodeURIComponent(igToken)}`;
+      const url = `https://graph.facebook.com/v21.0/${video.instagram_media_id}/insights?metric=views,likes,shares,comments&access_token=${encodeURIComponent(igToken)}`;
       const res = await fetch(url);
       const json = await res.json();
       if (res.ok && Array.isArray(json.data)) {
         for (const item of json.data) {
           const val = Number(item?.values?.[0]?.value ?? 0);
-          if (item.name === "plays") views = val;
+          if (item.name === "views" || item.name === "plays") views = Math.max(views, val);
           if (item.name === "likes") likes = val;
           if (item.name === "shares") shares = val;
           if (item.name === "comments") comments = val;

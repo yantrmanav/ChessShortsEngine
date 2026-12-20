@@ -2,8 +2,9 @@ name: ChessShortsEngine 24/7 Worker
 
 on:
   schedule:
-    # Hourly GitHub cron (paired with cron-job.org /api/worker/trigger pings for exact 6h publishing)
-    - cron: "0 */1 * * *"
+    # Off-peak crons avoiding GitHub :00/:30 traffic spikes; fires right after 03:30, 09:30, 15:30, 21:30 UTC slots
+    - cron: "34 3,9,15,21 * * *"
+    - cron: "17 */2 * * *"
   workflow_dispatch:
 
 concurrency:
