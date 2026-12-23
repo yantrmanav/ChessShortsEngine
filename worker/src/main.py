@@ -47,11 +47,14 @@ def process_game(
     pre_analysis: GameAnalysis | None = None,
     no_upload: bool = False,
     no_notify: bool = False,
+    preserve_theme: str | None = None,
 ) -> Path | None:
+    from src.state import THEME_A, THEME_B
+
     t_start = time.perf_counter()
     stockfish_path = cfg.resolve_stockfish_path()
     cfg.video.target_min_duration = cfg.min_video_seconds
-    cfg.video.target_max_duration = min(48.0, cfg.max_video_seconds)
+    cfg.video.target_max_duration = min(cfg.video.target_max_duration, cfg.max_video_seconds)
     analysis = pre_analysis or analyze_game(
         game=game,
         engine_cfg=cfg.engine,
@@ -70,12 +73,19 @@ def process_game(
         remote_count = db.get_total_rendered_count()
         if remote_count > 0:
             state._data["total_rendered_count"] = remote_count
-    theme = state.next_theme()
+    if preserve_theme == THEME_A.name:
+        theme = THEME_A
+    elif preserve_theme == THEME_B.name:
+        theme = THEME_B
+    else:
+        theme = state.next_theme()
     meta = generate_metadata(
         analysis.summary_json,
         groq_api_key=cfg.groq_api_key,
         openrouter_api_key=cfg.openrouter_api_key,
     )
+    if cfg.audio.music_style == "mario_beat":
+        meta.suggested_audio_mood = "8-Bit Mario Beat"
     print(f"[engine] Rendering {game.game_id} | Theme: {theme.name} | Title: {meta.title}")
 
     # Broadcast "rendering" status to Supabase so Dashboard UI shows live progress
@@ -118,7 +128,10 @@ def process_game(
             enable_voiceover=cfg.enable_voiceover,
             hook_text=meta.voiceover_intro,
             roast_text=meta.voiceover_roast,
+            cta_text=meta.cta_overlay,
             enable_4bus_mastering=cfg.audio.enable_4bus_mastering,
+            music_style=cfg.audio.music_style,
+            bpm=cfg.audio.bpm,
         )
         renderer = VideoRenderer(
             cfg.video,
@@ -132,6 +145,8 @@ def process_game(
             output_mp4=mp4_path,
             audio_wav_path=wav_path,
             roast_popup=meta.roast_popup,
+            flash_hook_text=meta.flash_hook_text,
+            cta_overlay=meta.cta_overlay,
         )
     finally:
         wav_path.unlink(missing_ok=True)
@@ -485,7 +500,11 @@ def run_live_cycle(
         if not no_upload:
             process_due_schedules(cfg, state, db, auto_cfg)
 
-        # 4b. Delete B2 files immediately once ALL 3 platforms (YT + IG + FB) are confirmed published
+        # 4b. Background upgrade up to 2 un-uploaded ready videos to Mario-Beat + Flash-Hook v2
+        if not rendering_paused and rendered == 0 and (time.perf_counter() - cycle_started) < 200.0:
+            upgrade_existing_ready_videos(cfg, state, db, limit=2, no_notify=no_notify)
+
+        # 4c. Delete B2 files immediately once ALL 3 platforms (YT + IG + FB) are confirmed published
         db.cleanup_published_b2(min_age_hours=0.0)
 
         # 5. GM Fallback Feed if user hasn't played in 24h, queue is empty, and not paused
@@ -569,11 +588,73 @@ def run_test_latest(
     )
 
 
+def upgrade_existing_ready_videos(
+    cfg: AppConfig,
+    state: StateManager,
+    db: SupabaseSync,
+    limit: int = 10,
+    no_notify: bool = True,
+) -> int:
+    """Re-render upcoming unposted ready videos in-place with Mario-Beat + Flash-Hook v2 hooks."""
+    if not db.enabled:
+        return 0
+
+    rows = (
+        db.client.table("videos")
+        .select("*")
+        .in_("status", ["ready", "Rendered"])
+        .is_("youtube_video_id", "null")
+        .is_("instagram_media_id", "null")
+        .is_("facebook_video_id", "null")
+        .neq("suggested_audio_mood", "8-Bit Mario Beat")
+        .order("excitement_score", desc=True)
+        .limit(limit)
+        .execute()
+    ).data or []
+
+    upgraded = 0
+    for row in rows:
+        gid = row["game_id"]
+        pgn_text = row.get("pgn_text") or ""
+        if not pgn_text:
+            continue
+        g_obj = _build_anonymized_game(
+            game_id=gid,
+            platform=row.get("platform", "lichess"),
+            pgn_text=pgn_text,
+            user_names=[cfg.lichess_username, cfg.chesscom_username],
+            opening_hint=row.get("opening_name", ""),
+        )
+        if g_obj is None:
+            continue
+        try:
+            old_filter = cfg.min_eval_swing_to_render
+            cfg.min_eval_swing_to_render = 0
+            res = process_game(
+                g_obj,
+                cfg,
+                state,
+                db,
+                no_upload=True,
+                no_notify=no_notify,
+                preserve_theme=row.get("theme"),
+            )
+            cfg.min_eval_swing_to_render = old_filter
+            if res:
+                db.client.table("videos").update({"suggested_audio_mood": "8-Bit Mario Beat"}).eq("game_id", gid).execute()
+                upgraded += 1
+        except Exception as exc:
+            print(f"[upgrade-v2] Failed {gid}: {exc}")
+    if upgraded:
+        print(f"[upgrade-v2] Upgraded {upgraded} upcoming unposted video(s) to Mario-Beat v2.")
+    return upgraded
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="ChessShortsEngine 24/7 Worker")
     parser.add_argument("--config", type=str, default=None)
-    parser.add_argument("--mode", choices=["live", "backlog", "ingest-all"], default="live")
-    parser.add_argument("--limit", type=int, default=100, help="Max games for backlog mode")
+    parser.add_argument("--mode", choices=["live", "backlog", "ingest-all", "upgrade-ready"], default="live")
+    parser.add_argument("--limit", type=int, default=100, help="Max games for backlog/upgrade-ready mode")
     parser.add_argument("--once", action="store_true", help="Run a single cycle and exit")
     parser.add_argument("--test-latest", action="store_true", help="Render 1 test video from existing games immediately")
     parser.add_argument("--pgn", type=str, default=None, help="Render a local PGN file")
@@ -596,6 +677,10 @@ def main() -> None:
 
     if args.mode == "ingest-all":
         ingest_archive_to_queue(cfg, db)
+        return
+
+    if args.mode == "upgrade-ready":
+        upgrade_existing_ready_videos(cfg, state, db, limit=args.limit, no_notify=args.no_notify)
         return
 
     if args.mode == "backlog":

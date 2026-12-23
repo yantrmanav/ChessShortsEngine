@@ -679,6 +679,8 @@ class VideoRenderer:
         output_mp4: Path,
         audio_wav_path: Path | None = None,
         roast_popup: str = "",
+        flash_hook_text: str = "",
+        cta_overlay: str = "",
     ) -> Path:
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
         static_bg = self._build_static_background(analysis, hook_title)
@@ -712,6 +714,17 @@ class VideoRenderer:
         hud_y0, hud_y1 = 1510, 1700
         hud_base = Image.fromarray(static_bg_arr[hud_y0:hud_y1, :], mode="RGB")
 
+        total_play_frames = max(
+            1,
+            max(0, int(round(getattr(analysis, "flash_hook_sec", 0.0) * fps)))
+            + sum(
+                (max(1, int(round(m.freeze_before_sec * fps))) if m.freeze_before_sec > 0 else 0)
+                + max(2, int(round(m.duration_sec * fps)))
+                for m in analysis.moves
+            )
+            + max(1, int(round(analysis.end_hold_sec * fps))),
+        )
+
         def compose_and_write(
             board_rgb: Image.Image,
             eval_cp: int,
@@ -721,12 +734,20 @@ class VideoRenderer:
             dx: int = 0,
             dy: int = 0,
             overlay_fn: Any = None,
+            progress_frac: float = 0.0,
         ) -> None:
             frame_arr = static_bg_arr.copy()
             by0 = self.board_y + dy
             bx0 = self.board_x + dx
             b_arr = np.asarray(board_rgb, dtype=np.uint8)
             frame_arr[by0 : by0 + self.cfg.board_size, bx0 : bx0 + self.cfg.board_size] = b_arr
+
+            # Sleek 5px retention progress bar along bottom edge of board
+            if progress_frac > 0.0:
+                prog_w = max(2, min(self.cfg.board_size, int(round(self.cfg.board_size * min(1.0, progress_frac)))))
+                accent_rgb = _hex_to_rgb(self.theme.pill_text)
+                pb_y0 = self.board_y + self.cfg.board_size
+                frame_arr[pb_y0 : pb_y0 + 5, self.board_x : self.board_x + prog_w] = accent_rgb
 
             # Eval bar (tiny 48x968 region)
             ev_img = Image.new("RGB", (self.eval_w + 16, self.eval_h + 16), bg_rgb)
@@ -809,6 +830,46 @@ class VideoRenderer:
         curr_cam_y = self.cfg.board_size / 2
 
         try:
+            # 0. Cold-Open Climax Flash Hook (In Media Res 0.0s - 1.35s) to stop the scroll
+            flash_frames = max(0, int(round(getattr(analysis, "flash_hook_sec", 0.0) * fps)))
+            if flash_frames > 0 and analysis.moves:
+                f_idx = min(len(analysis.moves) - 1, max(0, getattr(analysis, "flash_hook_move_index", 0)))
+                f_move = analysis.moves[f_idx]
+                f_board = chess.Board(f_move.fen_before)
+                f_banner = (flash_hook_text or "WAIT FOR THIS MOVE!").upper()[:36]
+                f_zx, f_zy = _square_to_board_xy(f_move.from_square, flip, self.sq_size)
+                f_tx = self.cfg.board_size * (0.28 if (f_zx + self.sq_size / 2) < self.cfg.board_size / 2 else 0.72)
+                f_ty = self.cfg.board_size * (0.28 if (f_zy + self.sq_size / 2) < self.cfg.board_size / 2 else 0.72)
+
+                def _draw_cold_open_overlay(pil_f: Image.Image) -> None:
+                    fdraw = ImageDraw.Draw(pil_f, "RGBA")
+                    bw, bh = 860, 74
+                    bx = (self.cfg.width - bw) // 2
+                    by = self.board_y + 24
+                    fdraw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=34, fill=(15, 23, 42, 238), outline=(250, 204, 21, 255), width=4)
+                    fdraw.text((self.cfg.width // 2, by + bh // 2), f_banner, fill=(250, 204, 21, 255), font=self.font_puzzle, anchor="mm")
+                    sw, sh = 580, 52
+                    sx = (self.cfg.width - sw) // 2
+                    sy = self.board_y + self.cfg.board_size - 86
+                    fdraw.rounded_rectangle([sx, sy, sx + sw, sy + sh], radius=24, fill=(239, 68, 68, 235), outline=(255, 255, 255, 230), width=3)
+                    fdraw.text((self.cfg.width // 2, sy + sh // 2), "WATCH HOW IT HAPPENED >>", fill=(255, 255, 255, 255), font=self.font_pill, anchor="mm")
+
+                for f in range(flash_frames):
+                    t = f / flash_frames
+                    f_zoom = 1.18 + 0.06 * math.sin(t * math.pi)
+                    b_img = self._render_board_frame(
+                        base_board, f_board, flip, (f_move.from_square, f_move.to_square),
+                        puzzle_pulse=t, puzzle_sq=f_move.from_square,
+                        spotlight_sq=f_move.from_square, spotlight_strength=0.46,
+                        zoom=f_zoom, zoom_center_xy=(f_tx, f_ty),
+                        perspective_taper=0.044,
+                    )
+                    compose_and_write(
+                        b_img, f_move.eval_before_cp, True, f_board, f_move.move_number,
+                        overlay_fn=_draw_cold_open_overlay, progress_frac=elapsed_frames / total_play_frames,
+                    )
+                    elapsed_frames += 1
+
             for m in analysis.moves:
                 board_before = chess.Board(m.fen_before)
                 board_after = chess.Board(m.fen_after)
@@ -846,7 +907,11 @@ class VideoRenderer:
                             zoom=curr_zoom, zoom_center_xy=(curr_cam_x, curr_cam_y),
                             perspective_taper=0.032 + 0.022 * ((curr_zoom - 1.0) / 0.25),
                         )
-                        compose_and_write(b_img, m.eval_before_cp, m.chaos_active, board_before, m.move_number, overlay_fn=_draw_freeze_overlay)
+                        compose_and_write(
+                            b_img, m.eval_before_cp, m.chaos_active, board_before, m.move_number,
+                            overlay_fn=_draw_freeze_overlay, progress_frac=elapsed_frames / total_play_frames,
+                        )
+                        elapsed_frames += 1
 
                 move_frames = max(2, int(round(m.duration_sec * fps)))
                 defending_king_sq: int | None = None
@@ -875,6 +940,8 @@ class VideoRenderer:
                     target_zoom = 1.0
                     fcx, fcy = self.cfg.board_size / 2, self.cfg.board_size / 2
                     spot_str = 0.18
+
+                story_cue = getattr(m, "story_cue", "") if getattr(self.cfg, "enable_story_captions", True) else ""
 
                 for f in range(move_frames):
                     t = (f + 1) / move_frames
@@ -912,8 +979,26 @@ class VideoRenderer:
                         spotlight_sq=focus_sq, spotlight_strength=spot_str,
                         zoom=curr_zoom, zoom_center_xy=(curr_cam_x, curr_cam_y), perspective_taper=persp,
                     )
-                    ov = _draw_intro_hook_badge if elapsed_frames < intro_badge_frames else None
-                    compose_and_write(b_img, curr_eval, eval_flash, board_after, m.move_number, dx=shake_dx, dy=shake_dy, overlay_fn=ov)
+
+                    if story_cue:
+                        def _draw_story_overlay(pil_f: Image.Image) -> None:
+                            fdraw = ImageDraw.Draw(pil_f, "RGBA")
+                            cw, ch = 560, 56
+                            cx_box = (self.cfg.width - cw) // 2
+                            cy_box = self.board_y + self.cfg.board_size - 78
+                            col_fill = (239, 68, 68, 225) if m.classification == "blunder" else (16, 185, 129, 225) if m.classification in {"brilliant", "great", "checkmate"} else (15, 23, 42, 220)
+                            fdraw.rounded_rectangle([cx_box, cy_box, cx_box + cw, cy_box + ch], radius=26, fill=col_fill, outline=(255, 255, 255, 220), width=3)
+                            fdraw.text((self.cfg.width // 2, cy_box + ch // 2), story_cue.upper(), fill=(255, 255, 255, 255), font=self.font_pill, anchor="mm")
+                        ov = _draw_story_overlay
+                    elif elapsed_frames < flash_frames + intro_badge_frames:
+                        ov = _draw_intro_hook_badge
+                    else:
+                        ov = None
+
+                    compose_and_write(
+                        b_img, curr_eval, eval_flash, board_after, m.move_number,
+                        dx=shake_dx, dy=shake_dy, overlay_fn=ov, progress_frac=elapsed_frames / total_play_frames,
+                    )
                     elapsed_frames += 1
 
                 prev_highlight = (m.from_square, m.to_square)
@@ -936,13 +1021,21 @@ class VideoRenderer:
             self._draw_eval_bar(end_frame_img, curr_eval, flip, last_chaos)
             self._draw_bottom_hud(end_frame_img, board_before, total_moves, total_moves, flip)
 
+            fdraw = ImageDraw.Draw(end_frame_img, "RGBA")
             if not is_mate:
-                fdraw = ImageDraw.Draw(end_frame_img, "RGBA")
                 bw, bh = 540, 110
                 bx = (self.cfg.width - bw) // 2
                 by = self.board_y + (self.cfg.board_size - bh) // 2
                 fdraw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=28, fill=(15, 23, 42, 230), outline=_hex_to_rgb(self.theme.pill_text), width=4)
                 fdraw.text((self.cfg.width // 2, by + bh // 2), analysis.result_banner, fill=(255, 255, 255, 255), font=self.font_banner, anchor="mm")
+
+            # Loop-Back CTA Pill to drive Comments, Shares & >100% Loop Retention
+            cta_text = (cta_overlay or "COMMENT IF YOU SAW IT!").upper()[:40]
+            cw, ch = 760, 66
+            cx_b = (self.cfg.width - cw) // 2
+            cy_b = 1715
+            fdraw.rounded_rectangle([cx_b, cy_b, cx_b + cw, cy_b + ch], radius=30, fill=_hex_to_rgb(self.theme.pill_bg), outline=_hex_to_rgb(self.theme.pill_text), width=3)
+            fdraw.text((self.cfg.width // 2, cy_b + ch // 2), cta_text, fill=_hex_to_rgb(self.theme.pill_text), font=self.font_pill, anchor="mm")
 
             end_bytes = end_frame_img.tobytes()
             for _ in range(end_frames):

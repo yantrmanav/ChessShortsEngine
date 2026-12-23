@@ -93,6 +93,49 @@ def _parse_int(val: Any) -> int | None:
         return None
 
 
+def _infer_opening_from_game(pgn_game: chess.pgn.Game) -> str:
+    """Fallback ECO/opening inference from early mainline moves when PGN omits Opening header."""
+    board = pgn_game.board()
+    sans: list[str] = []
+    for move in list(pgn_game.mainline_moves())[:6]:
+        sans.append(board.san(move))
+        board.push(move)
+    seq = " ".join(sans)
+    if seq.startswith("e4 c5 2.") or seq.startswith("e4 c5"):
+        return "Sicilian Defense"
+    if seq.startswith("e4 c6"):
+        return "Caro-Kann Defense"
+    if seq.startswith("e4 e6"):
+        return "French Defense"
+    if seq.startswith("e4 d5"):
+        return "Scandinavian Defense"
+    if seq.startswith("e4 e5 Nf3 Nc6 Bb5"):
+        return "Ruy Lopez"
+    if seq.startswith("e4 e5 Nf3 Nc6 Bc4"):
+        return "Italian Game"
+    if seq.startswith("e4 e5 Nf3 d6"):
+        return "Philidor Defense"
+    if seq.startswith("e4 e5 f4"):
+        return "King's Gambit"
+    if seq.startswith("e4 e5 Nc3"):
+        return "Vienna Game"
+    if seq.startswith("e4 e5"):
+        return "King's Pawn Game"
+    if seq.startswith("d4 d5 c4"):
+        return "Queen's Gambit"
+    if seq.startswith("d4 d5 Bf4") or seq.startswith("d4 Nf6 Bf4"):
+        return "London System"
+    if seq.startswith("d4 Nf6 c4 g6"):
+        return "King's Indian Defense"
+    if seq.startswith("d4"):
+        return "Queen's Pawn Game"
+    if seq.startswith("c4"):
+        return "English Opening"
+    if seq.startswith("Nf3"):
+        return "Reti Opening"
+    return "Chess Game"
+
+
 def _build_anonymized_game(
     game_id: str,
     platform: str,
@@ -150,7 +193,7 @@ def _build_anonymized_game(
         opening_hint
         or headers.get("Opening")
         or headers.get("ECOUrl", "").split("/")[-1].replace("-", " ")
-        or "Chess Game"
+        or _infer_opening_from_game(game)
     )
     eco_code = (headers.get("ECO") or "").strip()
     termination = headers.get("Termination", "Normal")
@@ -190,7 +233,7 @@ def _build_anonymized_game(
 def fetch_lichess_games(username: str, limit: int = 1, timeout: int = 20) -> list[AnonymizedGame]:
     if not username:
         return []
-    url = f"https://lichess.org/api/games/user/{username}?max={limit}&pgnInJson=true"
+    url = f"https://lichess.org/api/games/user/{username}?max={limit}&pgnInJson=true&opening=true"
     headers = {"Accept": "application/x-ndjson", "User-Agent": USER_AGENT}
     resp = requests.get(url, headers=headers, timeout=timeout)
     resp.raise_for_status()

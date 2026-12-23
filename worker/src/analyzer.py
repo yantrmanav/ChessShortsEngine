@@ -55,6 +55,7 @@ class AnalyzedMove:
     camera_zoom_peak: float = 1.0
     tactical_arrow: tuple[int, int, str] | None = None
     chaos_active: bool = False
+    story_cue: str = ""
 
 
 @dataclass
@@ -62,7 +63,7 @@ class GameAnalysis:
     game: AnonymizedGame
     moves: list[AnalyzedMove] = field(default_factory=list)
     result_banner: str = "GAME OVER"
-    end_hold_sec: float = 1.5
+    end_hold_sec: float = 1.8
     total_duration_sec: float = 0.0
     is_exciting: bool = True
     excitement_score: int = 0
@@ -72,6 +73,8 @@ class GameAnalysis:
     tactical_motif: str = "tactical blunder"
     midgame_quiz_banner: str = ""
     puzzle_timestamp_sec: float | None = None
+    flash_hook_sec: float = 1.35
+    flash_hook_move_index: int = 0
     summary_json: dict[str, Any] = field(default_factory=dict)
 
 
@@ -339,25 +342,7 @@ def analyze_game(
         for m in analyzed_moves[-3:]:
             m.is_checkmate_approach = True
 
-    end_hold = 1.5 if result_banner == "CHECKMATE" else 1.5
-    _fit_duration_budget(
-        analyzed_moves,
-        end_hold=end_hold,
-        min_dur=video_cfg.target_min_duration,
-        max_dur=video_cfg.target_max_duration,
-    )
-
-    # Compute exact timestamp of puzzle freeze-frame for TTS roast placement
-    puzzle_timestamp_sec: float | None = None
-    t_acc = 0.0
-    fps = video_cfg.fps
-    for m in analyzed_moves:
-        if m.freeze_before_sec > 0:
-            puzzle_timestamp_sec = t_acc
-            t_acc += max(1, int(round(m.freeze_before_sec * fps))) / fps
-        t_acc += max(2, int(round(m.duration_sec * fps))) / fps
-    total_duration = t_acc + end_hold
-
+    end_hold = 1.85
     total_moves = analyzed_moves[-1].move_number if analyzed_moves else 0
     is_stalemate = board.is_stalemate()
     is_fast_mate = result_banner == "CHECKMATE" and total_moves < 25
@@ -415,15 +400,15 @@ def analyze_game(
         video_archetype = "SPEEDRUN_MATE"
         for m in analyzed_moves:
             if m.classification in {"normal", "capture", "check"}:
-                m.duration_sec = 0.22
+                m.duration_sec = 0.211
     elif swing_250_count >= 2 or comeback:
         video_archetype = "CHAOS_COMEBACK"
     elif winning_candidates:
         video_archetype = "GUESS_THE_MOVE"
         best_moment = max(winning_candidates, key=lambda m: m.eval_swing_cp)
         best_moment.is_puzzle_hook = True
-        best_moment.freeze_before_sec = 3.0
-        best_moment.duration_sec = max(best_moment.duration_sec, 1.25)
+        best_moment.freeze_before_sec = 2.5
+        best_moment.duration_sec = max(best_moment.duration_sec, 1.268)
         side_label = "White" if best_moment.is_white else "Black"
         midgame_quiz_banner = f"{side_label.upper()} TO MOVE & WIN — PAUSE!"
     else:
@@ -432,8 +417,57 @@ def analyze_game(
         if blunder_candidates:
             worst = max(blunder_candidates, key=lambda m: m.cp_loss)
             worst.is_puzzle_hook = True
-            worst.freeze_before_sec = 1.2
-            worst.duration_sec = max(worst.duration_sec, 1.25)
+            worst.freeze_before_sec = 1.268
+            worst.duration_sec = max(worst.duration_sec, 1.268)
+
+    # Pick Climax Flash-Hook move for 0.0s cold open (in media res)
+    flash_hook_sec = 1.35 if getattr(video_cfg, "enable_flash_hook_intro", True) and len(analyzed_moves) >= 6 else 0.0
+    flash_hook_move_index = 0
+    if analyzed_moves:
+        for i, m in enumerate(analyzed_moves):
+            if m.is_puzzle_hook:
+                flash_hook_move_index = i
+                break
+        else:
+            flash_hook_move_index = max(
+                range(len(analyzed_moves)),
+                key=lambda i: (analyzed_moves[i].eval_swing_cp, 1 if analyzed_moves[i].classification == "checkmate" else 0),
+            )
+
+    # Beat-quantized timing & tight budget fit (142 BPM = 0.4225s beat, 0.2113s 8th note)
+    _fit_duration_budget(
+        analyzed_moves,
+        end_hold=end_hold + flash_hook_sec,
+        min_dur=video_cfg.target_min_duration,
+        max_dur=video_cfg.target_max_duration,
+    )
+
+    # Assign dynamic Hormozi-style pattern-interrupt story cues across the timeline
+    for idx_m, m in enumerate(analyzed_moves):
+        if m.classification == "checkmate":
+            m.story_cue = "CHECKMATE!! GG"
+        elif m.is_puzzle_hook:
+            m.story_cue = "THE TURNING POINT"
+        elif m.classification == "blunder":
+            m.story_cue = f"MOVE {m.move_number} DISASTER"
+        elif m.classification in {"brilliant", "great"}:
+            m.story_cue = "GENIUS FIND!!"
+        elif m.is_check:
+            m.story_cue = "CHECK!!"
+        elif idx_m == max(2, flash_hook_move_index - 3) and flash_hook_move_index >= 5:
+            m.story_cue = "WATCH CLOSELY..."
+
+    # Compute exact timestamp of puzzle freeze-frame for TTS roast placement
+    puzzle_timestamp_sec: float | None = None
+    fps = video_cfg.fps
+    flash_frames = max(0, int(round(flash_hook_sec * fps))) if flash_hook_sec > 0 else 0
+    t_acc = flash_frames / fps
+    for m in analyzed_moves:
+        if m.freeze_before_sec > 0:
+            puzzle_timestamp_sec = t_acc
+            t_acc += max(1, int(round(m.freeze_before_sec * fps))) / fps
+        t_acc += max(2, int(round(m.duration_sec * fps))) / fps
+    total_duration = t_acc + end_hold
 
     # Detect specific tactical motif for context-aware metadata
     last_san = analyzed_moves[-1].san if analyzed_moves else ""
@@ -488,6 +522,8 @@ def analyze_game(
         tactical_motif=tactical_motif,
         midgame_quiz_banner=midgame_quiz_banner,
         puzzle_timestamp_sec=puzzle_timestamp_sec,
+        flash_hook_sec=flash_hook_sec,
+        flash_hook_move_index=flash_hook_move_index,
         summary_json=summary_json,
     )
 

@@ -38,8 +38,10 @@ class VideoConfig:
     board_size: int = 960
     eval_bar_width: int = 40
     target_min_duration: float = 18.0
-    target_max_duration: float = 35.0
-    music_volume: float = 0.15
+    target_max_duration: float = 28.0
+    music_volume: float = 0.18
+    enable_flash_hook_intro: bool = True
+    enable_story_captions: bool = True
     enable_25d_perspective: bool = True
     enable_piece_lift_shadow: bool = True
     enable_shockwave_and_shake: bool = True
@@ -50,6 +52,9 @@ class VideoConfig:
 
 @dataclass
 class AudioConfig:
+    music_style: str = "mario_beat"  # "mario_beat", "phonk_pluck", "none"
+    bpm: float = 142.0
+    enable_beat_sync: bool = True
     enable_round_robin_foley: bool = True
     enable_4bus_mastering: bool = True
     target_lufs: float = -14.0

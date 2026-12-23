@@ -95,8 +95,139 @@ def _synth_chord_stab(freqs: tuple[float, ...], duration: float = 0.42) -> np.nd
     return ((out / max(1, len(freqs))) * env).astype(np.float32)
 
 
-# D-minor pentatonic scale (viral dark-cinematic / phonk progression)
+# D-minor pentatonic scale (fallback phonk mode)
 _DM_PENTATONIC = (146.83, 174.61, 196.00, 220.00, 261.63, 293.66, 349.23, 440.00)
+
+# Original 142 BPM 8-bit Mario-style platformer melody & bass (C major / A minor, copyright-free)
+_MARIO_LEAD_HZ = (
+    659.25, 659.25, 0.0, 659.25, 0.0, 523.25, 659.25, 0.0,
+    783.99, 0.0, 392.00, 0.0, 523.25, 0.0, 392.00, 0.0,
+    329.63, 0.0, 440.00, 493.88, 466.16, 440.00, 392.00, 659.25,
+    783.99, 880.00, 698.46, 783.99, 0.0, 659.25, 523.25, 587.33,
+)
+_MARIO_BASS_HZ = (
+    130.81, 196.00, 146.83, 196.00, 130.81, 196.00, 164.81, 196.00,
+    130.81, 196.00, 98.00, 146.83, 130.81, 196.00, 98.00, 146.83,
+    110.00, 164.81, 110.00, 174.61, 146.83, 220.00, 196.00, 146.83,
+    174.61, 220.00, 196.00, 246.94, 130.81, 196.00, 146.83, 196.00,
+)
+
+
+def _synth_square_note(freq_hz: float, duration: float = 0.14) -> np.ndarray:
+    """Crisp NES/GameBoy 25%-duty pulse wave note."""
+    if freq_hz <= 0:
+        return np.zeros(0, dtype=np.float32)
+    n = int(SAMPLE_RATE * duration)
+    t = np.linspace(0.0, duration, n, endpoint=False, dtype=np.float32)
+    phase = (freq_hz * t) % 1.0
+    wave_sq = np.where(phase < 0.25, 1.0, -1.0).astype(np.float32)
+    env = np.minimum(1.0, t / 0.004) * np.exp(-9.0 * t)
+    return (wave_sq * env).astype(np.float32)
+
+
+def _synth_triangle_bass(freq_hz: float, duration: float = 0.19) -> np.ndarray:
+    """Warm NES triangle bass note."""
+    if freq_hz <= 0:
+        return np.zeros(0, dtype=np.float32)
+    n = int(SAMPLE_RATE * duration)
+    t = np.linspace(0.0, duration, n, endpoint=False, dtype=np.float32)
+    phase = (freq_hz * t) % 1.0
+    tri = 4.0 * np.abs(phase - 0.5) - 1.0
+    env = np.minimum(1.0, t / 0.004) * np.exp(-6.0 * t)
+    return (tri * env).astype(np.float32)
+
+
+def _synth_chiptune_snare(duration: float = 0.11) -> np.ndarray:
+    n = int(SAMPLE_RATE * duration)
+    t = np.linspace(0.0, duration, n, endpoint=False, dtype=np.float32)
+    rng = np.random.default_rng(17)
+    noise = rng.uniform(-1.0, 1.0, n).astype(np.float32)
+    tone = np.sin(2.0 * np.pi * (185.0 * np.exp(-15.0 * t)) * t)
+    env = np.exp(-24.0 * t)
+    return ((0.65 * noise + 0.35 * tone) * env).astype(np.float32)
+
+
+def _synth_chiptune_hat(duration: float = 0.045) -> np.ndarray:
+    n = int(SAMPLE_RATE * duration)
+    t = np.linspace(0.0, duration, n, endpoint=False, dtype=np.float32)
+    rng = np.random.default_rng(29)
+    noise = rng.uniform(-1.0, 1.0, n).astype(np.float32)
+    hp = noise - np.roll(noise, 1)
+    return (hp * np.exp(-55.0 * t)).astype(np.float32)
+
+
+def _synth_mario_coin() -> np.ndarray:
+    """Iconic 2-note arcade coin ping (B5 -> E6)."""
+    b5 = _synth_square_note(987.77, 0.075)
+    e6 = _synth_square_note(1318.51, 0.24)
+    return np.concatenate([b5, e6]).astype(np.float32)
+
+
+def _synth_mario_jump() -> np.ndarray:
+    """8-bit upward spring jump sweep for Knight arcs."""
+    dur = 0.11
+    n = int(SAMPLE_RATE * dur)
+    t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+    freq = 270.0 + 410.0 * (t / dur)
+    phase = (np.cumsum(freq) / SAMPLE_RATE) % 1.0
+    sq = np.where(phase < 0.5, 1.0, -1.0).astype(np.float32)
+    return (sq * np.exp(-12.0 * t)).astype(np.float32)
+
+
+def _synth_pipe_down() -> np.ndarray:
+    """8-bit descending damage/pipe sweep for blunders."""
+    dur = 0.34
+    n = int(SAMPLE_RATE * dur)
+    t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float32)
+    freq = 520.0 * np.exp(-4.2 * t)
+    phase = (np.cumsum(freq) / SAMPLE_RATE) % 1.0
+    sq = np.where(phase < 0.25, 1.0, -1.0).astype(np.float32)
+    return (sq * np.exp(-5.0 * t)).astype(np.float32)
+
+
+def _synth_powerup_arpeggio() -> np.ndarray:
+    """Starman / 1-UP upward arpeggio for brilliant moves & promotions."""
+    notes = (659.25, 783.99, 1318.51, 1046.50, 1174.66, 1567.98)
+    parts = [_synth_square_note(f, 0.065) for f in notes]
+    return np.concatenate(parts).astype(np.float32)
+
+
+def _synth_stage_clear_fanfare() -> np.ndarray:
+    """Triumphant 8-bit checkmate fanfare."""
+    seq = [
+        (523.25, 0.09), (659.25, 0.09), (783.99, 0.09), (1046.50, 0.14),
+        (783.99, 0.10), (1046.50, 0.42),
+    ]
+    return np.concatenate([_synth_square_note(f, d) for f, d in seq]).astype(np.float32)
+
+
+def _render_mario_beat_bed(bgm_bus: np.ndarray, total_samples: int, bpm: float = 142.0) -> None:
+    """Populate bgm_bus with a continuous, copyright-free 142 BPM 8-bit chiptune arcade beat."""
+    eighth_sec = 30.0 / max(90.0, bpm)
+    kick = _synth_808_kick(0.16)
+    snare = _synth_chiptune_snare(0.10)
+    hat = _synth_chiptune_hat(0.04)
+
+    n_steps = int(total_samples / (eighth_sec * SAMPLE_RATE)) + 2
+    for step in range(n_steps):
+        ts = step * eighth_sec
+        if ts * SAMPLE_RATE >= total_samples:
+            break
+        # Drums: punchy 8-bit bounce
+        if step % 4 in (0, 3):
+            _place(bgm_bus, kick, ts, gain=0.22)
+        if step % 4 == 2:
+            _place(bgm_bus, snare, ts, gain=0.14)
+        _place(bgm_bus, hat, ts, gain=0.06 if step % 2 == 1 else 0.035)
+
+        # Triangle walking bass
+        bass_f = _MARIO_BASS_HZ[step % len(_MARIO_BASS_HZ)]
+        _place(bgm_bus, _synth_triangle_bass(bass_f, eighth_sec * 0.92), ts, gain=0.16)
+
+        # Staccato chiptune lead
+        lead_f = _MARIO_LEAD_HZ[step % len(_MARIO_LEAD_HZ)]
+        if lead_f > 0:
+            _place(bgm_bus, _synth_square_note(lead_f, eighth_sec * 0.85), ts, gain=0.085)
 
 
 def _apply_duck_region(duck: np.ndarray, start_sec: float, dur_sec: float, target_gain: float = 0.42) -> None:
@@ -121,16 +252,20 @@ def build_audio_track(
     enable_voiceover: bool = True,
     hook_text: str = "",
     roast_text: str = "",
+    cta_text: str = "",
     enable_4bus_mastering: bool = True,
+    music_style: str = "mario_beat",
+    bpm: float = 142.0,
 ) -> Path:
-    """Mix 4 buses (BGM, VO, FOLEY, FX) with round-robin foley, sidechain ducking & -14 LUFS."""
+    """Mix 4 buses (BGM, VO, FOLEY, FX) with Mario chiptune beat-sync, sidechain ducking & -14 LUFS."""
     sounds_dir = assets_dir / "sounds"
     sfx: dict[str, np.ndarray] = {}
     for p in sounds_dir.glob("*.wav"):
         sfx[p.stem] = _read_wav_mono(p)
 
-    # Calculate exact frame-aligned duration
-    total_frames = 0
+    # Calculate exact frame-aligned duration (including initial Flash Hook cold open)
+    flash_frames = max(0, int(round(getattr(analysis, "flash_hook_sec", 0.0) * fps)))
+    total_frames = flash_frames
     for m in analysis.moves:
         if m.freeze_before_sec > 0:
             total_frames += max(1, int(round(m.freeze_before_sec * fps)))
@@ -147,19 +282,27 @@ def build_audio_track(
     fx_bus = np.zeros(total_samples, dtype=np.float32)
     duck_env = np.ones(total_samples, dtype=np.float32)
 
+    is_mario = music_style == "mario_beat"
+    if is_mario:
+        _render_mario_beat_bed(bgm_bus, total_samples, bpm=bpm)
+        if flash_frames > 0:
+            # Cold-open Flash Hook stinger + Warp-back zip
+            _place(fx_bus, _synth_mario_coin(), 0.03, gain=0.22)
+            _place(fx_bus, _synth_pipe_down(), max(0.0, (flash_frames / fps) - 0.25), gain=0.14)
+
     # Round-robin counters (never play same variation consecutively)
     move_idx = 0
     cap_idx = 0
     castle_idx = 0
 
-    cursor_frames = 0
+    cursor_frames = flash_frames
     for m in analysis.moves:
         if m.freeze_before_sec > 0:
             freeze_frames = max(1, int(round(m.freeze_before_sec * fps)))
             freeze_start = cursor_frames / fps
-            # Countdown ticks for Archetype B (3s freeze)
+            # Countdown ticks for Archetype B (freeze puzzle)
             if analysis.video_archetype == "GUESS_THE_MOVE":
-                for sec_off in (0.0, 1.0, 2.0):
+                for sec_off in (0.0, 0.85, 1.70):
                     if sec_off < m.freeze_before_sec:
                         _place(fx_bus, sfx.get("tick"), freeze_start + sec_off, gain=0.65)
             # Blunder riser leading into punishment
@@ -180,6 +323,8 @@ def build_audio_track(
         # Round-robin Foley selection
         if m.is_promotion and "promote" in sfx:
             _place(foley_bus, sfx["promote"], land_sec, gain=0.82)
+            if is_mario:
+                _place(fx_bus, _synth_powerup_arpeggio(), land_sec, gain=0.18)
         elif m.is_castle:
             castle_idx = (castle_idx % 2) + 1
             clip = sfx.get(f"castle_{castle_idx}")
@@ -192,19 +337,24 @@ def build_audio_track(
             if clip is None:
                 clip = sfx.get("capture")
             _place(foley_bus, clip, land_sec, gain=0.85)
+            if is_mario:
+                _place(fx_bus, _synth_mario_coin(), land_sec, gain=0.16)
         else:
             move_idx = (move_idx % 4) + 1
             clip = sfx.get(f"move_{move_idx}")
             if clip is None:
                 clip = sfx.get("move")
             _place(foley_bus, clip, land_sec, gain=0.75)
+            if is_mario and m.piece_symbol.upper() == "N":
+                _place(fx_bus, _synth_mario_jump(), max(0.0, land_sec - 0.06), gain=0.12)
 
         # Musical beat & melodic note layer synced to moves, captures, and checks
-        tension_step = min(len(_DM_PENTATONIC) - 1, (m.move_number + int(abs(m.eval_swing_cp) // 120)) % len(_DM_PENTATONIC))
-        note_freq = _DM_PENTATONIC[tension_step]
-        _place(bgm_bus, _synth_pentatonic_pluck(note_freq), land_sec, gain=0.22)
+        if not is_mario and music_style != "none":
+            tension_step = min(len(_DM_PENTATONIC) - 1, (m.move_number + int(abs(m.eval_swing_cp) // 120)) % len(_DM_PENTATONIC))
+            note_freq = _DM_PENTATONIC[tension_step]
+            _place(bgm_bus, _synth_pentatonic_pluck(note_freq), land_sec, gain=0.22)
         if m.is_capture or m.is_check:
-            _place(bgm_bus, _synth_808_kick(), land_sec, gain=0.32)
+            _place(bgm_bus, _synth_808_kick(), land_sec, gain=0.30)
 
         # Tactical & Emotional FX cues
         if m.classification == "checkmate":
@@ -212,21 +362,29 @@ def build_audio_track(
             if end_clip is None:
                 end_clip = sfx.get("game_end")
             _place(fx_bus, end_clip, land_sec, gain=0.90)
-            _place(bgm_bus, _synth_chord_stab((146.83, 220.00, 293.66, 369.99), duration=0.85), land_sec, gain=0.36)
-            _apply_duck_region(duck_env, land_sec, 0.7, target_gain=0.42)
+            if is_mario:
+                _place(fx_bus, _synth_stage_clear_fanfare(), land_sec, gain=0.24)
+            else:
+                _place(bgm_bus, _synth_chord_stab((146.83, 220.00, 293.66, 369.99), duration=0.85), land_sec, gain=0.36)
+            _apply_duck_region(duck_env, land_sec, 0.85, target_gain=0.40)
         elif m.classification == "blunder":
             _place(fx_bus, sfx.get("blunder_impact"), land_sec, gain=0.85)
-            _place(bgm_bus, _synth_808_kick(0.32), land_sec, gain=0.38)
-            _apply_duck_region(duck_env, land_sec, 0.4, target_gain=0.45)
+            _place(bgm_bus, _synth_808_kick(0.32), land_sec, gain=0.36)
+            if is_mario:
+                _place(fx_bus, _synth_pipe_down(), land_sec, gain=0.18)
+            _apply_duck_region(duck_env, land_sec, 0.45, target_gain=0.45)
         elif m.classification in {"brilliant", "great"}:
             _place(fx_bus, sfx.get("brilliant_chime"), land_sec, gain=0.75)
-            _place(bgm_bus, _synth_chord_stab((293.66, 349.23, 440.00, 523.25), duration=0.50), land_sec, gain=0.28)
+            if is_mario:
+                _place(fx_bus, _synth_powerup_arpeggio(), land_sec, gain=0.20)
+            else:
+                _place(bgm_bus, _synth_chord_stab((293.66, 349.23, 440.00, 523.25), duration=0.50), land_sec, gain=0.28)
         elif m.is_check:
             chk_clip = sfx.get("check_cue")
             if chk_clip is None:
                 chk_clip = sfx.get("check")
             _place(fx_bus, chk_clip, land_sec, gain=0.75)
-            _place(bgm_bus, _synth_chord_stab((293.66, 349.23, 440.00), duration=0.35), land_sec, gain=0.24)
+            _place(bgm_bus, _synth_chord_stab((293.66, 349.23, 440.00), duration=0.35), land_sec, gain=0.22)
 
     # End game cue if not already checkmate
     if analysis.result_banner != "CHECKMATE":
@@ -236,9 +394,13 @@ def build_audio_track(
     if enable_voiceover:
         tts_placements: list[tuple[float, str]] = []
         if hook_text:
-            tts_placements.append((0.2, hook_text))
+            tts_placements.append((0.15, hook_text))
         if roast_text and analysis.puzzle_timestamp_sec is not None:
             tts_placements.append((analysis.puzzle_timestamp_sec, roast_text))
+        if cta_text:
+            end_start = cursor_frames / fps
+            if end_start + 1.2 <= total_duration:
+                tts_placements.append((end_start + 0.15, cta_text))
 
         for idx, (ts_sec, text) in enumerate(tts_placements):
             tmp_wav = out_wav_path.with_suffix(f".tts{idx}.wav")
@@ -246,7 +408,7 @@ def build_audio_track(
             if samples is None or len(samples) == 0:
                 continue
             _place(vo_bus, samples, ts_sec, gain=1.0)
-            _apply_duck_region(duck_env, ts_sec, len(samples) / SAMPLE_RATE, target_gain=0.42)
+            _apply_duck_region(duck_env, ts_sec, len(samples) / SAMPLE_RATE, target_gain=0.36)
 
     final_mix = (bgm_bus * duck_env) + (foley_bus * duck_env) + fx_bus + vo_bus
     peak = float(np.max(np.abs(final_mix))) if len(final_mix) > 0 else 0.0

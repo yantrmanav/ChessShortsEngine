@@ -7,17 +7,19 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 
-SYSTEM_PROMPT = """You are a viral short-form chess content strategist and meme-savvy chess commentator.
+SYSTEM_PROMPT = """You are an elite viral short-form chess creator (GothamChess / viral beat-chess Reels style) breaking channels out of 200-view jail.
 Given a Stockfish game summary JSON (including video_archetype, tactical_motif, eco_code, opening_name, blunder_maker, and user_won), respond ONLY with valid JSON containing these exact keys:
-1. "title": Sharpest curiosity-gap, punishment, or challenge hook (MAX 55 chars INCLUDING " #Shorts" at the end). NEVER use generic templates like "Insane Chess Game #42".
-2. "description": 1-line game teaser mentioning the opening & tactical motif + 6 targeted hashtags.
-3. "tags": List of exactly 15 high-volume, rotating YouTube SEO tags tailored to the archetype & opening.
-4. "instagram_caption": Punchy 2-line Reels caption with line breaks and 8 rotating hashtags.
-5. "suggested_audio_mood": Short mood label (e.g. "High-Tempo Phonk", "Tense Suspense").
-6. "roast_popup": Savage, meme-style 3-5 word on-screen roast (self-roast if blunder_maker=="user" and user_won==false, else roast the opponent).
-7. "voiceover_intro": Punchy 1-sentence spoken hook for 0.2s.
-8. "voiceover_roast": Punchy 1-sentence spoken roast for the turning point.
-9. "engagement_question": Specific pinned-comment question referencing the move/motif (e.g. "Did you spot move 14 before the eval bar flipped?").
+1. "title": Scroll-stopping curiosity-gap, disbelief, or challenge hook (MAX 55 chars INCLUDING " #Shorts"). NEVER use generic templates like "Spot the move 20 blunder!" or "Insane Chess Game #42". Examples: "He Thought He Won a Free Queen... 💀 #Shorts", "99% of 1500s Miss This Sacrifice 🤯 #Shorts", "How Did White LOSE From +8.4?! #Shorts".
+2. "flash_hook_text": 3-5 uppercase words flashed on the cold-open climax frame at 0.0s (e.g. "HE HUNG EVERYTHING 💀", "SPOT THE WINNING SAC!", "1 MOVE RUINED IT ALL").
+3. "cta_overlay": 3-5 word end-screen CTA designed to trigger comments & shares while looping (e.g. "COMMENT 'MATE' IF YOU SAW 👇", "WOULD YOU RESIGN HERE? 🤔", "SEND TO YOUR BLUNDER DUO 😂").
+4. "description": 1-line cliffhanger teaser mentioning the opening & motif + CTA question + 6 targeted hashtags.
+5. "tags": List of exactly 15 high-volume, rotating YouTube SEO tags tailored to the archetype & opening.
+6. "instagram_caption": Punchy 2-line Reels caption with a save/share CTA + 8 rotating hashtags.
+7. "suggested_audio_mood": Short mood label (e.g. "8-Bit Mario Beat", "High-Tempo Arcade").
+8. "roast_popup": Savage, meme-style 3-5 word on-screen roast (self-roast if blunder_maker=="user" and user_won==false, else roast opponent).
+9. "voiceover_intro": Ultra-punchy 6-10 word spoken hook for 0.15s that opens with disbelief or challenge.
+10. "voiceover_roast": Punchy 5-8 word spoken reaction for the turning point.
+11. "engagement_question": Debate-sparking pinned-comment question referencing the exact move/motif (e.g. "Move 14: blunder of the year or galaxy brain trap? 👇").
 
 Keep players 100% anonymous. Never invent usernames."""
 
@@ -33,6 +35,8 @@ class ViralMetadata:
     voiceover_intro: str
     voiceover_roast: str
     engagement_question: str
+    flash_hook_text: str = "WAIT FOR THE TWIST"
+    cta_overlay: str = "COMMENT IF YOU SAW IT!"
     source: str = "fallback"
 
     def to_dict(self) -> dict[str, Any]:
@@ -173,35 +177,39 @@ def _deterministic_fallback(summary: dict[str, Any]) -> ViralMetadata:
     eco = str(summary.get("eco_code") or "").strip()
     eco_str = f"[{eco}] " if eco else ""
 
-    # 3 distinct title angles per archetype (under 55 chars with #Shorts)
+    mood = "8-Bit Mario Beat"
     if archetype == "GUESS_THE_MOVE":
         hook = random.choice([
-            "Can You Spot the Mate in 3?",
-            "99% of Players Miss This Sacrifice",
-            f"Pause & Find This {motif.title()}!",
+            f"99% Miss This {motif.title()}!",
+            "Pause Before Move " + str(max(1, blunder_move or total_moves // 2)) + "...",
+            "Only 1600+ ELO Finds This!",
         ])
-        mood = "Tense Suspense"
+        flash_hook = "CAN YOU FIND THE WIN?!"
+        cta_overlay = "COMMENT THE WINNING MOVE!"
     elif archetype == "SPEEDRUN_MATE":
         hook = random.choice([
-            f"Checkmate in {total_moves} Moves!",
-            "The Move That Made Him Resign",
-            f"{opening} Trap Ended It Fast!",
+            f"How He Lost in {total_moves} Moves",
+            "Why You NEVER Take That Pawn",
+            f"Fastest {opening} Punishment!",
         ])
-        mood = "High-Tempo Phonk"
+        flash_hook = f"OVER IN {total_moves} MOVES!"
+        cta_overlay = "SEND TO A BLUNDER FRIEND!"
     elif archetype == "CHAOS_COMEBACK":
         hook = random.choice([
-            "Down -7.0, Then THIS Happened!",
-            "Why Grandmasters Never Resign",
-            "0 to 100 Eval Bar Rollercoaster!",
+            "Dead Lost -> Forced Checkmate?!",
+            "How Did The Eval Bar Flip?!",
+            "Never Resign a Lost Game!",
         ])
-        mood = "High-Tempo Phonk"
+        flash_hook = "WAIT FOR THIS COMEBACK!"
+        cta_overlay = "WOULD YOU HAVE RESIGNED?"
     else:
         hook = random.choice([
-            "Bro Thought He Won a Free Queen...",
-            "1 Mistake Destroyed His Board",
-            "Why GMs NEVER Take This Pawn",
+            "He Thought It Was Free...",
+            "1 Move Wrecked His Whole Board",
+            "Watch The Eval Bar Explode!",
         ])
-        mood = "Tense Cinematic"
+        flash_hook = "1 MOVE RUINED EVERYTHING!"
+        cta_overlay = f"DID YOU SEE MOVE {max(1, blunder_move or total_moves)}?"
 
     if blunder_maker == "user" and user_won is False:
         roast = "MY BRAIN DISCONNECTED"
@@ -213,12 +221,12 @@ def _deterministic_fallback(summary: dict[str, Any]) -> ViralMetadata:
         roast = "PURE TACTICAL CHAOS"
 
     q_move = blunder_move if blunder_move > 0 else max(1, total_moves // 2)
-    question = f"Did you spot move {q_move} ({motif}) before the eval bar flipped?"
-    vo_intro = f"{hook} Watch this {opening} {motif}."
+    question = f"Move {q_move} ({motif}): did you spot it live or only with the eval bar?"
+    vo_intro = f"{hook} Wait for move {q_move}."
     vo_roast = (
-        "My brain completely disconnected right here."
+        "My brain completely left the building."
         if (blunder_maker == "user" and user_won is False)
-        else "And that right there is an absolute blunder."
+        else "And boom — he fell straight into the trap!"
     )
 
     opening_tag = opening.lower().replace("'", "").replace("-", " ").strip()
@@ -231,11 +239,12 @@ def _deterministic_fallback(summary: dict[str, Any]) -> ViralMetadata:
 
     title = _format_title(hook)
     description = (
-        f"{eco_str}{opening} ({total_moves} moves) — {motif} decides it all.\n"
+        f"{eco_str}{opening} ({total_moves} moves) — {motif} flips everything. {question}\n"
         f"#chess #chesstactics #{opening_tag.replace(' ', '')} #checkmate #chesspuzzle #shorts"
     )
     ig_caption = (
         f"{hook}\n"
+        f"{question}\n"
         f"{eco_str}{opening} • {tc} • {motif.title()}\n\n"
         f"#chess #chessreels #chesstactics #checkmate #chesspuzzle #blitzchess #chessmemes #chesslife"
     )
@@ -249,6 +258,8 @@ def _deterministic_fallback(summary: dict[str, Any]) -> ViralMetadata:
         voiceover_intro=vo_intro,
         voiceover_roast=vo_roast,
         engagement_question=question,
+        flash_hook_text=flash_hook,
+        cta_overlay=cta_overlay,
         source="fallback",
     )
 
@@ -426,6 +437,8 @@ def generate_metadata(
             vo_intro = str(data.get("voiceover_intro", title)).strip()
             vo_roast = str(data.get("voiceover_roast", roast)).strip()
             question = str(data.get("engagement_question", "Would you have found this move?")).strip()
+            flash_hook = _clamp_words(str(data.get("flash_hook_text", "WAIT FOR THE TWIST")), 6).upper()
+            cta_overlay = _clamp_words(str(data.get("cta_overlay", "COMMENT IF YOU SAW IT!")), 6).upper()
 
             if title and description and ig_caption:
                 return ViralMetadata(
@@ -438,6 +451,8 @@ def generate_metadata(
                     voiceover_intro=vo_intro,
                     voiceover_roast=vo_roast,
                     engagement_question=question,
+                    flash_hook_text=flash_hook or "WAIT FOR THE TWIST",
+                    cta_overlay=cta_overlay or "COMMENT IF YOU SAW IT!",
                     source=source or "groq",
                 )
     except Exception as exc:
