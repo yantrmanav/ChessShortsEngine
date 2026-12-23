@@ -200,50 +200,76 @@ def upload_to_instagram(
     meta: ViralMetadata,
     cfg: AppConfig,
     presigned_url: str | None = None,
+    use_trial_reel: bool = False,
 ) -> str | None:
-    """Upload Reel to Instagram via presigned B2 URL or direct Meta rupload."""
+    """Upload Reel to Instagram via presigned B2 URL or direct Meta rupload.
+    When use_trial_reel=True, attempts Meta Trial Reels (`SS_PERFORMANCE`) and
+    automatically falls back to standard Reels if account eligibility rejects it.
+    """
     if not cfg.enable_instagram_upload or not cfg.ig_user_id or not cfg.ig_access_token:
         return None
 
-    base_graph = "https://graph.facebook.com/v21.0"
+    import json as _json
+
+    base_graph = "https://graph.facebook.com/v22.0"
     ig_id = _resolve_ig_user_id(cfg.ig_user_id, cfg.ig_access_token)
     _, thumb_offset_ms = extract_midgame_thumbnail(mp4_path)
     container_id: str | None = None
+    trial_attempts = [True, False] if use_trial_reel else [False]
+
     if presigned_url:
-        init_resp = requests.post(
-            f"{base_graph}/{ig_id}/media",
-            params={
+        for try_trial in trial_attempts:
+            params: dict[str, str] = {
                 "media_type": "REELS",
                 "video_url": presigned_url,
                 "caption": meta.instagram_caption,
                 "thumb_offset": str(thumb_offset_ms),
                 "access_token": cfg.ig_access_token,
-            },
-            timeout=30,
-        )
-        if init_resp.ok:
-            container_id = init_resp.json().get("id")
-        else:
-            print(f"[uploader] IG video_url init failed ({init_resp.status_code}: {init_resp.text}); trying resumable binary upload...")
+            }
+            if try_trial:
+                params["trial_params"] = _json.dumps({"graduation_strategy": "SS_PERFORMANCE"})
+            init_resp = requests.post(
+                f"{base_graph}/{ig_id}/media",
+                params=params,
+                timeout=30,
+            )
+            if init_resp.ok:
+                container_id = init_resp.json().get("id")
+                if try_trial:
+                    print(f"[uploader] IG Trial Reel container created: {container_id} (SS_PERFORMANCE)")
+                break
+            else:
+                tag = "Trial Reel" if try_trial else "standard Reel"
+                print(f"[uploader] IG {tag} video_url init failed ({init_resp.status_code}: {init_resp.text})")
 
     if not container_id:
-        init_resp = requests.post(
-            f"{base_graph}/{ig_id}/media",
-            params={
+        for try_trial in trial_attempts:
+            params = {
                 "media_type": "REELS",
                 "upload_type": "resumable",
                 "caption": meta.instagram_caption,
                 "thumb_offset": str(thumb_offset_ms),
                 "access_token": cfg.ig_access_token,
-            },
-            timeout=30,
-        )
-        if not init_resp.ok:
-            raise RuntimeError(f"IG resumable init failed ({init_resp.status_code}): {init_resp.text}")
-        init_data = init_resp.json()
-        container_id = init_data["id"]
+            }
+            if try_trial:
+                params["trial_params"] = _json.dumps({"graduation_strategy": "SS_PERFORMANCE"})
+            init_resp = requests.post(
+                f"{base_graph}/{ig_id}/media",
+                params=params,
+                timeout=30,
+            )
+            if init_resp.ok:
+                init_data = init_resp.json()
+                container_id = init_data["id"]
+                if try_trial:
+                    print(f"[uploader] IG Trial Reel resumable container created: {container_id}")
+                break
+            elif not try_trial:
+                raise RuntimeError(f"IG resumable init failed ({init_resp.status_code}): {init_resp.text}")
+            else:
+                print(f"[uploader] IG Trial Reel resumable failed ({init_resp.status_code}: {init_resp.text}); retrying standard Reel...")
         upload_uri = init_data.get(
-            "uri", f"https://rupload.facebook.com/ig-api-upload/v21.0/{container_id}"
+            "uri", f"https://rupload.facebook.com/ig-api-upload/v22.0/{container_id}"
         )
 
         file_size = os.path.getsize(mp4_path)

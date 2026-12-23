@@ -466,7 +466,7 @@ def process_due_schedules(
 
     schedule_all_ready_videos(db, auto_cfg)
 
-    # Anti-burst cooldown: never publish two scheduled slots within 3.5 hours of each other
+    # Anti-burst cooldown: never publish two scheduled slots within 2.5 hours of each other (supports 3h intervals)
     try:
         last_pub = (
             db.client.table("daily_schedule")
@@ -479,7 +479,7 @@ def process_due_schedules(
         ).data or []
         if last_pub:
             last_dt = datetime.fromisoformat(str(last_pub[0]["published_at"]).replace("Z", "+00:00"))
-            if (now_utc - last_dt).total_seconds() < 3.5 * 3600:
+            if (now_utc - last_dt).total_seconds() < 2.5 * 3600:
                 print(f"[scheduler] Cooldown active ({last_dt.isoformat()}); skipping immediate publish.")
                 pre_schedule_yt_fb_horizon(cfg, db, auto_cfg, max_per_run=4)
                 return 0

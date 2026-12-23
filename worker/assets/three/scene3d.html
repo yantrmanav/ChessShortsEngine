@@ -1,0 +1,134 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>ChessShortsEngine 3D</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; background: #000; }
+  #stage { position: relative; width: 1080px; height: 1920px; overflow: hidden;
+    font-family: 'Segoe UI', 'Segoe UI Emoji', 'Noto Color Emoji', Arial, sans-serif; color: #fff;
+    --accent: #F59E0B; --accent2: #38BDF8; --bg: #0F1115; }
+  canvas#gl { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; }
+  .o { position: absolute; will-change: transform, opacity; }
+  .lb { position: absolute; left: 0; width: 1080px; height: 250px; background: #000; z-index: 5; }
+  #lbTop { top: 0; } #lbBot { bottom: 0; }
+
+  #pill { left: 50%; top: 70px; padding: 10px 28px; border-radius: 999px; z-index: 6;
+    background: rgba(10, 12, 18, .55); border: 2px solid var(--accent); color: var(--accent);
+    font-weight: 900; font-size: 27px; letter-spacing: 4px; white-space: nowrap;
+    box-shadow: 0 0 24px color-mix(in srgb, var(--accent) 45%, transparent); }
+  #title { left: 40px; right: 40px; top: 140px; text-align: center; font-weight: 900; font-size: 64px;
+    line-height: 1.08; letter-spacing: -0.5px; z-index: 6; text-shadow: 0 6px 26px rgba(0,0,0,.7); }
+  #title .w { display: inline-block; margin: 0 7px; }
+  #title .hl { color: var(--accent); text-shadow: 0 0 28px color-mix(in srgb, var(--accent) 70%, transparent), 0 6px 26px rgba(0,0,0,.7); }
+
+  .slot { left: 50%; top: 372px; padding: 12px 30px; border-radius: 999px; font-weight: 900; font-size: 34px;
+    white-space: nowrap; z-index: 7; letter-spacing: 1px; }
+  #chip { background: rgba(15, 23, 42, .78); border: 2px solid rgba(255,255,255,.35); color: #F8FAFC; font-size: 30px; }
+  #chip b { color: var(--accent); }
+  #story { border: 3px solid #fff; box-shadow: 0 10px 40px rgba(0,0,0,.55); }
+  #freezeLabel { background: rgba(10, 10, 14, .82); border: 4px solid #FACC15; color: #FACC15; font-size: 40px;
+    box-shadow: 0 0 40px rgba(250, 204, 21, .45); }
+
+  #evalWrap { left: 90px; top: 452px; width: 900px; height: 30px; z-index: 6; }
+  #evalTrack { position: absolute; left: 86px; right: 86px; top: 4px; height: 22px; border-radius: 999px;
+    background: rgba(20, 22, 30, .85); border: 2px solid rgba(255,255,255,.25); overflow: hidden; }
+  #evalFill { position: absolute; left: 0; top: 0; bottom: 0; width: 50%;
+    background: linear-gradient(90deg, #F8FAFC, color-mix(in srgb, var(--accent) 35%, #F8FAFC)); }
+  #evalMid { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 2px; background: rgba(255,255,255,.4); }
+  .side { position: absolute; top: 0; font-weight: 900; font-size: 24px; letter-spacing: 2px; line-height: 30px; }
+  .side.l { left: 0; color: #F8FAFC; } .side.r { right: 0; color: #94A3B8; }
+  #evalTxt { position: absolute; top: -40px; font-weight: 900; font-size: 30px; transform: translateX(-50%);
+    text-shadow: 0 2px 10px rgba(0,0,0,.8); }
+
+  .card { display: flex; align-items: center; gap: 14px; padding: 10px 22px 10px 10px; border-radius: 999px;
+    background: rgba(12, 14, 20, .62); border: 2px solid rgba(255,255,255,.18); font-weight: 800; font-size: 30px; z-index: 6; }
+  .av { width: 48px; height: 48px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    background: #334155; font-size: 28px; font-weight: 900; }
+  #mascot { width: 52px; height: 52px; border-radius: 50%; border: 3px solid var(--accent); object-fit: cover; }
+  #oppCard { left: 40px; top: 505px; }
+  #youCard { left: 40px; top: 1442px; }
+  #hudRight { right: 40px; top: 1450px; text-align: right; font-weight: 900; font-size: 30px; z-index: 6; }
+  #matTxt { color: var(--accent); margin-left: 14px; }
+
+  #flashHook { left: 40px; right: 40px; top: 760px; text-align: center; z-index: 8; }
+  #flashMain { font-weight: 900; font-size: 104px; line-height: 1.02; letter-spacing: -1px; color: #fff;
+    text-shadow: -5px 0 rgba(255, 0, 90, .85), 5px 0 rgba(0, 225, 255, .85), 0 14px 50px rgba(0,0,0,.9); }
+  #flashSub { display: inline-block; margin-top: 26px; padding: 14px 32px; border-radius: 999px; background: #EF4444;
+    border: 4px solid #fff; font-weight: 900; font-size: 38px; box-shadow: 0 12px 40px rgba(239,68,68,.55); }
+
+  #countRing { right: 46px; top: 300px; width: 140px; height: 140px; z-index: 8; }
+  #countRing svg { position: absolute; left: 0; top: 0; transform: rotate(-90deg); }
+  #countNum { position: absolute; left: 0; right: 0; top: 0; line-height: 140px; text-align: center;
+    font-weight: 900; font-size: 74px; color: #FACC15; text-shadow: 0 0 24px rgba(250,204,21,.8); }
+
+  #badge { left: 0; top: 0; width: 84px; height: 84px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    font-weight: 900; font-size: 42px; border: 5px solid #fff; z-index: 7; box-shadow: 0 8px 30px rgba(0,0,0,.6); letter-spacing: -2px; }
+
+  #roast { left: 50%; top: 1180px; padding: 18px 36px; background: #EF4444; border: 6px solid #fff; border-radius: 22px;
+    font-weight: 900; font-size: 52px; white-space: nowrap; z-index: 9; box-shadow: 0 18px 50px rgba(0,0,0,.7); }
+
+  #stamp { left: 50%; top: 700px; text-align: center; z-index: 9; }
+  #stamp .crown { font-size: 120px; line-height: 1; filter: drop-shadow(0 10px 30px rgba(0,0,0,.7)); }
+  #stampTxt { margin-top: 8px; padding: 18px 44px; border-radius: 26px; font-weight: 900; font-size: 92px; letter-spacing: 2px;
+    color: #1a1204; background: linear-gradient(180deg, #FDE68A, #F59E0B 60%, #B45309); border: 7px solid #fff;
+    box-shadow: 0 0 70px rgba(245,158,11,.75), 0 20px 60px rgba(0,0,0,.7); white-space: nowrap; }
+
+  #caption { left: 40px; right: 40px; top: 1555px; text-align: center; font-weight: 900; font-size: 62px; line-height: 1.12;
+    z-index: 9; -webkit-text-stroke: 3px #000; paint-order: stroke fill; text-shadow: 0 8px 24px rgba(0,0,0,.9); }
+  #caption .cw { display: inline-block; margin: 0 9px; }
+  #caption .cur { color: #FACC15; }
+
+  #cta { left: 50%; top: 1712px; padding: 18px 40px; border-radius: 999px; font-weight: 900; font-size: 40px; white-space: nowrap;
+    color: #0b0d12; background: var(--accent); border: 4px solid #fff; z-index: 9;
+    box-shadow: 0 0 50px color-mix(in srgb, var(--accent) 70%, transparent); }
+  #wm { left: 0; right: 0; top: 1832px; text-align: center; font-weight: 800; font-size: 28px; color: rgba(255,255,255,.55); z-index: 6; letter-spacing: 1px; }
+  #progress { left: 0; bottom: 0; width: 1080px; height: 9px; background: rgba(255,255,255,.08); z-index: 10; }
+  #progFill { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent2), var(--accent)); box-shadow: 0 0 16px var(--accent); }
+  #white { left: 0; top: 0; width: 1080px; height: 1920px; background: #fff; opacity: 0; z-index: 20; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "./node_modules/three/build/three.module.js",
+  "three/addons/": "./node_modules/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <div id="lbTop" class="lb"></div>
+  <div id="lbBot" class="lb"></div>
+  <div id="pill" class="o"></div>
+  <div id="title" class="o"></div>
+  <div id="chip" class="o slot"></div>
+  <div id="story" class="o slot"></div>
+  <div id="freezeLabel" class="o slot"></div>
+  <div id="evalWrap" class="o">
+    <div class="side l">YOU</div>
+    <div id="evalTrack"><div id="evalFill"></div><div id="evalMid"></div></div>
+    <div class="side r">OPP</div>
+    <div id="evalTxt"></div>
+  </div>
+  <div id="oppCard" class="o card"><div class="av">?</div><span id="oppName"></span></div>
+  <div id="youCard" class="o card"><img id="mascot" src="../mascot.png" /><span id="youName"></span></div>
+  <div id="hudRight" class="o"><span id="moveTxt"></span><span id="matTxt"></span></div>
+  <div id="flashHook" class="o"><div id="flashMain"></div><div id="flashSub"></div></div>
+  <div id="countRing" class="o">
+    <svg width="140" height="140"><circle cx="70" cy="70" r="60" stroke="rgba(255,255,255,.18)" stroke-width="10" fill="rgba(10,10,14,.7)"/>
+      <circle id="ringArc" cx="70" cy="70" r="60" stroke="#FACC15" stroke-width="10" fill="none" stroke-linecap="round" stroke-dasharray="377" stroke-dashoffset="0"/></svg>
+    <div id="countNum"></div>
+  </div>
+  <div id="badge" class="o"></div>
+  <div id="roast" class="o"></div>
+  <div id="stamp" class="o"><div class="crown">👑</div><div id="stampTxt"></div></div>
+  <div id="caption" class="o"></div>
+  <div id="cta" class="o"></div>
+  <div id="wm" class="o"></div>
+  <div id="progress" class="o"><div id="progFill"></div></div>
+  <div id="white" class="o"></div>
+</div>
+<script type="module" src="./scene3d.js"></script>
+</body>
+</html>

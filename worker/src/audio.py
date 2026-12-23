@@ -244,6 +244,31 @@ def _apply_duck_region(duck: np.ndarray, start_sec: float, dur_sec: float, targe
         duck[e_idx:r_end] = np.minimum(duck[e_idx:r_end], ramp)
 
 
+def _synth_whoosh_riser(duration: float = 0.42) -> np.ndarray:
+    """Cinematic filtered noise + pitch sweep whoosh for 3D camera cuts and cold-open."""
+    n = int(SAMPLE_RATE * duration)
+    t = np.linspace(0.0, duration, n, endpoint=False, dtype=np.float32)
+    rng = np.random.default_rng(73)
+    noise = rng.uniform(-1.0, 1.0, n).astype(np.float32)
+    # Smooth envelope peaking near 70%
+    env = np.sin(np.pi * np.power(t / max(1e-4, duration), 0.75)).astype(np.float32)
+    sub = np.sin(2.0 * np.pi * np.cumsum(65.0 + 180.0 * (t / max(1e-4, duration))) / SAMPLE_RATE).astype(np.float32)
+    # Simple moving average softens harsh highs
+    kernel = np.ones(9, dtype=np.float32) / 9.0
+    soft_noise = np.convolve(noise, kernel, mode="same").astype(np.float32)
+    return ((0.55 * soft_noise + 0.45 * sub) * env).astype(np.float32)
+
+
+def _synth_impact_sub_drop(duration: float = 0.55) -> np.ndarray:
+    """Deep cinematic sub-bass drop for dramatic climes, checkmates, and 3D slams."""
+    n = int(SAMPLE_RATE * duration)
+    t = np.linspace(0.0, duration, n, endpoint=False, dtype=np.float32)
+    freq = 36.0 + 95.0 * np.exp(-9.0 * t)
+    phase = 2.0 * np.pi * np.cumsum(freq) / SAMPLE_RATE
+    env = np.minimum(1.0, t / 0.006) * np.exp(-4.8 * t)
+    return (np.tanh(1.8 * np.sin(phase)) * env).astype(np.float32)
+
+
 def build_audio_track(
     analysis: GameAnalysis,
     assets_dir: Path,
@@ -256,6 +281,8 @@ def build_audio_track(
     enable_4bus_mastering: bool = True,
     music_style: str = "mario_beat",
     bpm: float = 142.0,
+    caption_timings_out: list[dict[str, float | str]] | None = None,
+    transition_timestamps: list[float] | None = None,
 ) -> Path:
     """Mix 4 buses (BGM, VO, FOLEY, FX) with Mario chiptune beat-sync, sidechain ducking & -14 LUFS."""
     sounds_dir = assets_dir / "sounds"
@@ -286,9 +313,19 @@ def build_audio_track(
     if is_mario:
         _render_mario_beat_bed(bgm_bus, total_samples, bpm=bpm)
         if flash_frames > 0:
-            # Cold-open Flash Hook stinger + Warp-back zip
-            _place(fx_bus, _synth_mario_coin(), 0.03, gain=0.22)
+            # Cold-open Flash Hook stinger + cinematic whoosh + warp-back drop
+            _place(fx_bus, _synth_impact_sub_drop(0.45), 0.0, gain=0.45)
+            _place(fx_bus, _synth_mario_coin(), 0.04, gain=0.22)
+            _place(fx_bus, _synth_whoosh_riser(0.35), max(0.0, (flash_frames / fps) - 0.32), gain=0.35)
             _place(fx_bus, _synth_pipe_down(), max(0.0, (flash_frames / fps) - 0.25), gain=0.14)
+    elif flash_frames > 0:
+        _place(fx_bus, _synth_impact_sub_drop(0.45), 0.0, gain=0.50)
+        _place(fx_bus, _synth_whoosh_riser(0.38), max(0.0, (flash_frames / fps) - 0.34), gain=0.42)
+
+    if transition_timestamps:
+        whoosh = _synth_whoosh_riser(0.34)
+        for ts_cut in transition_timestamps:
+            _place(fx_bus, whoosh, max(0.0, ts_cut - 0.18), gain=0.36)
 
     # Round-robin counters (never play same variation consecutively)
     move_idx = 0
@@ -362,6 +399,7 @@ def build_audio_track(
             if end_clip is None:
                 end_clip = sfx.get("game_end")
             _place(fx_bus, end_clip, land_sec, gain=0.90)
+            _place(fx_bus, _synth_impact_sub_drop(0.75), land_sec, gain=0.55)
             if is_mario:
                 _place(fx_bus, _synth_stage_clear_fanfare(), land_sec, gain=0.24)
             else:
@@ -402,13 +440,27 @@ def build_audio_track(
             if end_start + 1.2 <= total_duration:
                 tts_placements.append((end_start + 0.15, cta_text))
 
+        last_vo_end = 0.0
         for idx, (ts_sec, text) in enumerate(tts_placements):
             tmp_wav = out_wav_path.with_suffix(f".tts{idx}.wav")
             samples = synthesize_tts_wav(text, tmp_wav, sample_rate=SAMPLE_RATE)
             if samples is None or len(samples) == 0:
                 continue
-            _place(vo_bus, samples, ts_sec, gain=1.0)
-            _apply_duck_region(duck_env, ts_sec, len(samples) / SAMPLE_RATE, target_gain=0.36)
+            actual_ts = max(ts_sec, last_vo_end + 0.12)
+            dur_s = len(samples) / SAMPLE_RATE
+            if actual_ts >= total_duration - 0.15:
+                continue
+            _place(vo_bus, samples, actual_ts, gain=1.08)
+            _apply_duck_region(duck_env, actual_ts, dur_s, target_gain=0.32)
+            last_vo_end = actual_ts + dur_s
+            if caption_timings_out is not None:
+                caption_timings_out.append(
+                    {
+                        "t0": round(actual_ts, 3),
+                        "dur": round(min(dur_s, max(0.2, total_duration - actual_ts)), 3),
+                        "text": text.replace("#Shorts", "").replace("#shorts", "").strip(),
+                    }
+                )
 
     final_mix = (bgm_bus * duck_env) + (foley_bus * duck_env) + fx_bus + vo_bus
     peak = float(np.max(np.abs(final_mix))) if len(final_mix) > 0 else 0.0

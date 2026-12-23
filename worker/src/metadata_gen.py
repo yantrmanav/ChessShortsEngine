@@ -8,18 +8,29 @@ from typing import Any
 
 
 SYSTEM_PROMPT = """You are an elite viral short-form chess creator (GothamChess / viral beat-chess Reels style) breaking channels out of 200-view jail.
-Given a Stockfish game summary JSON (including video_archetype, tactical_motif, eco_code, opening_name, blunder_maker, and user_won), respond ONLY with valid JSON containing these exact keys:
-1. "title": Scroll-stopping curiosity-gap, disbelief, or challenge hook (MAX 55 chars INCLUDING " #Shorts"). NEVER use generic templates like "Spot the move 20 blunder!" or "Insane Chess Game #42". Examples: "He Thought He Won a Free Queen... 💀 #Shorts", "99% of 1500s Miss This Sacrifice 🤯 #Shorts", "How Did White LOSE From +8.4?! #Shorts".
-2. "flash_hook_text": 3-5 uppercase words flashed on the cold-open climax frame at 0.0s (e.g. "HE HUNG EVERYTHING 💀", "SPOT THE WINNING SAC!", "1 MOVE RUINED IT ALL").
-3. "cta_overlay": 3-5 word end-screen CTA designed to trigger comments & shares while looping (e.g. "COMMENT 'MATE' IF YOU SAW 👇", "WOULD YOU RESIGN HERE? 🤔", "SEND TO YOUR BLUNDER DUO 😂").
-4. "description": 1-line cliffhanger teaser mentioning the opening & motif + CTA question + 6 targeted hashtags.
+Given a Stockfish game summary JSON (including video_archetype, video_genre, tactical_motif, eco_code, opening_name, blunder_maker, and user_won), choose the BEST matching framework from these 5 battle-tested viral hook archetypes and respond ONLY with valid JSON:
+  1. PAUSE BEFORE DISASTER (MIDGAME_QUIZ / SACRIFICE_CASCADE / BRILLIANT_MATE): "99% of Players Miss This Back-Rank Mate 👀 #Shorts", flash "WHITE TO WIN IN 3 👀", debate CTA.
+  2. GREED PUNISHMENT / FREE PIECE LIE (OPENING_TRAP_PUNISH / GREED_TRAP): "Never Take This Free Piece in Caro-Kann 💀 #Shorts", flash "HE THOUGHT IT WAS FREE 💀".
+  3. EVAL ROLLERCOASTER / 1% COMEBACK (COMEBACK / CHAOS_COMEBACK): "Down Bad, Then THIS Happened... 🤯 #Shorts", flash "DEAD LOST → CHECKMATE".
+  4. EGO COLLAPSE / GUESS THE ELO (THROW_ROAST / CHAOS_BLUNDER): "1 Move Destroyed His Entire Board 😭 #Shorts", flash "1 MOVE RUINED EVERYTHING".
+  5. BULLET PANIC / IMPOSSIBLE SAVE (STALEMATE_TRAP / TIME_SCRAMBLE_CLUTCH / PAWN_PROMOTION_RACE): "0.8s Left and THIS Happened! 😱 #Shorts", flash "0 SECONDS LEFT ⏱️".
+
+STRICT RULES:
+- NEVER use engine jargon like "3000 CP", "1692 cp", "centipawns", or boring templates like "Spot the move 20 blunder!" or "Chess Game".
+- Use natural human chess drama (free piece, back-rank mate, queen trap, mouse slip, 0s bullet).
+
+Return ONLY valid JSON with these exact keys:
+1. "title": Scroll-stopping curiosity-gap, disbelief, or challenge hook (MAX 55 chars INCLUDING " #Shorts").
+2. "flash_hook_text": 3-5 uppercase words flashed on the cold-open climax frame at 0.0s (e.g. "HE THOUGHT IT WAS FREE 💀", "BLACK TO WIN IN 1 👀").
+3. "cta_overlay": 3-5 word end-screen CTA designed to trigger comments & shares while looping (e.g. "COMMENT 'MATE' IF YOU SAW 👇", "GUESS THEIR ELO BELOW 👇", "WOULD YOU TAKE IT? 🤔").
+4. "description": 1-line cliffhanger teaser mentioning the actual opening & motif + CTA question + 6 targeted hashtags.
 5. "tags": List of exactly 15 high-volume, rotating YouTube SEO tags tailored to the archetype & opening.
 6. "instagram_caption": Punchy 2-line Reels caption with a save/share CTA + 8 rotating hashtags.
-7. "suggested_audio_mood": Short mood label (e.g. "8-Bit Mario Beat", "High-Tempo Arcade").
+7. "suggested_audio_mood": Short mood label (e.g. "8-Bit Mario Beat", "Cinematic Phonk").
 8. "roast_popup": Savage, meme-style 3-5 word on-screen roast (self-roast if blunder_maker=="user" and user_won==false, else roast opponent).
-9. "voiceover_intro": Ultra-punchy 6-10 word spoken hook for 0.15s that opens with disbelief or challenge.
-10. "voiceover_roast": Punchy 5-8 word spoken reaction for the turning point.
-11. "engagement_question": Debate-sparking pinned-comment question referencing the exact move/motif (e.g. "Move 14: blunder of the year or galaxy brain trap? 👇").
+9. "voiceover_intro": Ultra-punchy 8-13 word spoken hook for 0.15s that opens with disbelief or challenge.
+10. "voiceover_roast": Punchy 6-10 word spoken reaction for the turning point.
+11. "engagement_question": Debate-sparking pinned-comment question asking viewers for a number (Elo guess / move) or hot take.
 
 Keep players 100% anonymous. Never invent usernames."""
 
